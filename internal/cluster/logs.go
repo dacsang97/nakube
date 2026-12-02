@@ -26,15 +26,30 @@ type LogLine struct {
 
 // StreamLogs follows one container. Each batch passed to onBatch is a copy.
 func (s *Session) StreamLogs(ctx context.Context, namespace, pod, container string, follow bool, tail int64, onBatch func([]string)) error {
+	return s.StreamLogsWith(ctx, namespace, pod, LogOptions{Container: container, Follow: follow, TailLines: tail}, onBatch)
+}
+
+// LogOptions selects a log stream. Zero TailLines and SinceSeconds mean
+// "not set". Previous reads the last terminated instance of the container.
+type LogOptions struct {
+	Container    string
+	Follow       bool
+	Previous     bool
+	Timestamps   bool
+	TailLines    int64
+	SinceSeconds int64
+}
+
+// StreamLogsWith streams one container's log with explicit options. Each
+// batch passed to onBatch is a copy the callee owns; onBatch(nil) marks a
+// stream that opened. A Previous request for a container that never
+// restarted returns the server's error. It does not write.
+func (s *Session) StreamLogsWith(ctx context.Context, namespace, pod string, opts LogOptions, onBatch func([]string)) error {
 	cs, err := s.clientset()
 	if err != nil {
 		return err
 	}
-	opts := &corev1.PodLogOptions{Container: container, Follow: follow}
-	if tail > 0 {
-		opts.TailLines = &tail
-	}
-	stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, opts).Stream(ctx)
+	stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, podLogOptions(opts)).Stream(ctx)
 	if err != nil {
 		return err
 	}
@@ -43,6 +58,24 @@ func (s *Session) StreamLogs(ctx context.Context, namespace, pod, container stri
 		onBatch(nil)
 	}
 	return scanLogStream(ctx, stream, onBatch)
+}
+
+func podLogOptions(opts LogOptions) *corev1.PodLogOptions {
+	out := &corev1.PodLogOptions{
+		Container:  opts.Container,
+		Follow:     opts.Follow,
+		Previous:   opts.Previous,
+		Timestamps: opts.Timestamps,
+	}
+	if opts.TailLines > 0 {
+		tail := opts.TailLines
+		out.TailLines = &tail
+	}
+	if opts.SinceSeconds > 0 {
+		since := opts.SinceSeconds
+		out.SinceSeconds = &since
+	}
+	return out
 }
 
 // FanoutLogs lists pods by selector and starts one stream per container.

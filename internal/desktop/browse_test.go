@@ -16,7 +16,7 @@ func TestActionsFollowKind(t *testing.T) {
 		t.Fatalf("pod actions = %v", pods)
 	}
 	deps := resource.Actions("Deployment")
-	if !hasAction(deps, "scale") || !hasAction(deps, "restart") || hasAction(deps, "logs") {
+	if !hasAction(deps, "scale") || !hasAction(deps, "restart") || hasAction(deps, "exec") {
 		t.Fatalf("deployment actions = %v", deps)
 	}
 	if resource.Actions("") != nil {

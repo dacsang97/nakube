@@ -25,6 +25,8 @@ func (a *App) showScreen(screen string, ephemeral bool) {
 		if !ephemeral {
 			a.tabs.Pin(a.active)
 		}
+		// The sidebar shows the list alone, closing any drawer.
+		a.navClear()
 		a.syncRouter(screen)
 		return
 	}

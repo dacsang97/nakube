@@ -11,32 +11,38 @@ import (
 
 var filters = []string{"All", "Healthy", "Active", "Attention", "Suspended"}
 
+// Selection is the inventory's chosen row. Changed is a new choice;
+// Submitted the chosen row activated again (a click on it, a double
+// click, or Enter), as kit.Selection's.
 type Selection struct {
-	Row     Row
-	Valid   bool
-	Changed bool
+	Row       Row
+	Valid     bool
+	Changed   bool
+	Submitted bool
 }
 
-func Draw(c *ui.Context, t *ui.Theme, page Page, contextName string, query *string, filter *int, state *ui.ListState, loading bool, now time.Time, onOpen func(string)) Selection {
+// Draw paints the workloads page. tools, when non-nil, draws extra header
+// controls, as the namespace selector.
+func Draw(c *ui.Context, t *ui.Theme, page Page, contextName string, tools func(), query *string, filter *int, state *ui.ListState, loading bool, now time.Time, onOpen func(string)) Selection {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	changed := false
+	changed, submitted := false, false
 	ui.Box(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
 		ui.Scroll(c).Fill().Scrollbars(false).Children(func() {
 			ui.Column(c).Gap(14).Children(func() {
-				header(c, t, page, contextName, loading)
+				header(c, t, page, contextName, tools, loading)
 				summary(c, t, page, loading)
 				visuals(c, t, page, loading, onOpen)
-				changed = inventory(c, t, page, query, filter, state, loading, now)
+				changed, submitted = inventory(c, t, page, query, filter, state, loading, now)
 			})
 		})
 	})
 	row, valid := selected(page.Rows, state)
-	return Selection{Row: row, Valid: valid, Changed: changed}
+	return Selection{Row: row, Valid: valid, Changed: changed, Submitted: submitted}
 }
 
-func header(c *ui.Context, t *ui.Theme, page Page, contextName string, loading bool) {
+func header(c *ui.Context, t *ui.Theme, page Page, contextName string, tools func(), loading bool) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
 		ui.Column(c).Grow(1).MinWidth(220).Gap(2).Children(func() {
 			ui.Text(c, "Workloads").FontSize(22).Bold()
@@ -49,6 +55,9 @@ func header(c *ui.Context, t *ui.Theme, page Page, contextName string, loading b
 			}
 			ui.Text(c, line).TextColor(t.TextMuted).SingleLine()
 		})
+		if tools != nil {
+			tools()
+		}
 		ui.Text(c, "Live inventory").FontSize(12).TextColor(t.TextMuted)
 	})
 }
@@ -158,8 +167,7 @@ func statusRail(c *ui.Context, t *ui.Theme, kind KindSummary) {
 	})
 }
 
-func inventory(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, state *ui.ListState, loading bool, now time.Time) bool {
-	changed := false
+func inventory(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, state *ui.ListState, loading bool, now time.Time) (changed, submitted bool) {
 	kit.Panel(c, t).Padding(0).Gap(0).Children(func() {
 		ui.Row(c).Padding(16, 16, 10, 16).Gap(8).AlignItems(ui.Baseline).Children(func() {
 			ui.Text(c, "Inventory").FontSize(16).Bold()
@@ -189,12 +197,17 @@ func inventory(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int
 			}
 			ui.Text(c, message).Padding(4, 16, 20, 16).TextColor(t.TextMuted)
 		default:
-			changed = ui.Table(c, state, columns(), len(page.Rows), func(row, col int) {
-				drawCell(c, t, page.Rows[row], row, col, state, now)
-			}).Height(360).FillWidth().Changed()
+			activated := false
+			table := ui.Table(c, state, columns(), len(page.Rows), func(row, col int) {
+				chosen := state != nil && state.Selected != nil && *state.Selected == row
+				if kit.ChosenCell(c, chosen, func() { drawCell(c, t, page.Rows[row], row, col, state, now) }) {
+					activated = true
+				}
+			}).Height(360).FillWidth()
+			changed, submitted = table.Changed(), activated || table.Submitted()
 		}
 	})
-	return changed
+	return changed, submitted
 }
 
 func columns() []ui.TableColumn {

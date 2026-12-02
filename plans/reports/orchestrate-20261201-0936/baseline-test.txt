@@ -1,0 +1,22 @@
+== go vet ./...
+== go test ./...
+?   	github.com/dacsang97/nakube/cmd/nakube	[no test files]
+ok  	github.com/dacsang97/nakube/internal/cluster	2.160s
+ok  	github.com/dacsang97/nakube/internal/desktop	1.278s
+ok  	github.com/dacsang97/nakube/internal/mcp	(cached)
+ok  	github.com/dacsang97/nakube/internal/remote	(cached)
+ok  	github.com/dacsang97/nakube/internal/ui	(cached)
+ok  	github.com/dacsang97/nakube/internal/views/argo	(cached)
+?   	github.com/dacsang97/nakube/internal/views/catalog	[no test files]
+ok  	github.com/dacsang97/nakube/internal/views/events	(cached)
+?   	github.com/dacsang97/nakube/internal/views/helm	[no test files]
+?   	github.com/dacsang97/nakube/internal/views/logs	[no test files]
+?   	github.com/dacsang97/nakube/internal/views/manifest	[no test files]
+ok  	github.com/dacsang97/nakube/internal/views/namespaces	(cached)
+ok  	github.com/dacsang97/nakube/internal/views/nodes	(cached)
+ok  	github.com/dacsang97/nakube/internal/views/overview	(cached)
+ok  	github.com/dacsang97/nakube/internal/views/resource	(cached)
+?   	github.com/dacsang97/nakube/internal/views/settings	[no test files]
+?   	github.com/dacsang97/nakube/internal/views/term	[no test files]
+ok  	github.com/dacsang97/nakube/internal/views/workloads	(cached)
+SUMMARY: PASS (exit 0; ok packages=12, FAIL=0, no-test-files=7)

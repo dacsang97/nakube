@@ -1,0 +1,68 @@
+=== RUN   TestLiveCRDs
+--- PASS: TestLiveCRDs (0.05s)
+=== RUN   TestLiveCRDCreateList
+--- PASS: TestLiveCRDCreateList (2.69s)
+=== RUN   TestLiveNamespaceSmoke
+--- PASS: TestLiveNamespaceSmoke (5.17s)
+=== RUN   TestLiveApplyEditDelete
+--- PASS: TestLiveApplyEditDelete (5.45s)
+=== RUN   TestLiveScaleRestart
+--- PASS: TestLiveScaleRestart (8.31s)
+=== RUN   TestLiveMetrics
+--- PASS: TestLiveMetrics (30.28s)
+=== RUN   TestLiveLogsExecForward
+=== RUN   TestLiveLogsExecForward/logs
+=== RUN   TestLiveLogsExecForward/exec
+=== RUN   TestLiveLogsExecForward/forward-target
+--- PASS: TestLiveLogsExecForward (7.19s)
+    --- PASS: TestLiveLogsExecForward/logs (0.04s)
+    --- PASS: TestLiveLogsExecForward/exec (0.25s)
+    --- PASS: TestLiveLogsExecForward/forward-target (0.02s)
+=== RUN   TestLiveDrainDryRun
+--- PASS: TestLiveDrainDryRun (0.12s)
+=== RUN   TestLiveApplyMulti
+--- PASS: TestLiveApplyMulti (5.65s)
+=== RUN   TestLiveWatchResource
+--- PASS: TestLiveWatchResource (9.71s)
+=== RUN   TestLiveHelm
+--- PASS: TestLiveHelm (6.10s)
+=== RUN   TestLiveCanI
+--- PASS: TestLiveCanI (5.66s)
+=== RUN   TestLiveTableColumns
+=== RUN   TestLiveTableColumns/configmaps
+=== RUN   TestLiveTableColumns/secrets
+=== RUN   TestLiveTableColumns/deployments
+=== RUN   TestLiveTableColumns/services
+=== RUN   TestLiveTableColumns/persistentvolumeclaims
+--- PASS: TestLiveTableColumns (10.91s)
+    --- PASS: TestLiveTableColumns/configmaps (0.00s)
+    --- PASS: TestLiveTableColumns/secrets (0.00s)
+    --- PASS: TestLiveTableColumns/deployments (0.00s)
+    --- PASS: TestLiveTableColumns/services (0.00s)
+    --- PASS: TestLiveTableColumns/persistentvolumeclaims (0.00s)
+=== RUN   TestLiveCronJob
+--- PASS: TestLiveCronJob (10.28s)
+=== RUN   TestLiveEvict
+--- PASS: TestLiveEvict (5.93s)
+=== RUN   TestLiveSecrets
+--- PASS: TestLiveSecrets (5.15s)
+=== RUN   TestLiveRBAC
+--- PASS: TestLiveRBAC (5.64s)
+PASS
+ok  	github.com/dacsang97/nakube/internal/cluster	126.619s
+=== RUN   TestClusterScreensStayLive
+--- PASS: TestClusterScreensStayLive (0.00s)
+=== RUN   TestLiveDesktopSmoke
+=== RUN   TestLiveDesktopSmoke/deployments-live
+=== RUN   TestLiveDesktopSmoke/namespace-filter
+=== RUN   TestLiveDesktopSmoke/logs
+=== RUN   TestLiveDesktopSmoke/metrics
+--- PASS: TestLiveDesktopSmoke (21.63s)
+    --- PASS: TestLiveDesktopSmoke/deployments-live (0.15s)
+    --- PASS: TestLiveDesktopSmoke/namespace-filter (0.13s)
+    --- PASS: TestLiveDesktopSmoke/logs (0.10s)
+    --- PASS: TestLiveDesktopSmoke/metrics (14.54s)
+=== RUN   TestLiveChangesDebounceIntoOneRefetch
+--- PASS: TestLiveChangesDebounceIntoOneRefetch (0.28s)
+PASS
+ok  	github.com/dacsang97/nakube/internal/desktop	25.330s

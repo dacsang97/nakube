@@ -17,9 +17,12 @@ import (
 	"github.com/dacsang97/nakube/internal/views/catalog"
 )
 
+// catalogState is catalog.json. Namespaces maps a context name to the
+// namespaces its filter selects; an absent or empty entry means all.
 type catalogState struct {
-	Pins  []string `json:"pins"`
-	Files []string `json:"files"`
+	Pins       []string            `json:"pins"`
+	Files      []string            `json:"files"`
+	Namespaces map[string][]string `json:"namespaces,omitempty"`
 }
 
 func (a *App) drawCatalog(c *ui.Context, t *ui.Theme, current string) {
@@ -149,17 +152,26 @@ func (a *App) pinned(name string) bool {
 }
 
 func (a *App) ensureCatalog() {
+	a.mu.Lock()
 	if a.catalogLoaded {
+		a.mu.Unlock()
 		return
 	}
 	a.catalogLoaded = true
+	a.mu.Unlock()
 	state, err := readCatalog(a.session)
+	a.mu.Lock()
 	if err != nil {
 		a.catalogErr = publicError(err)
+		a.mu.Unlock()
 		return
 	}
+	// List loads read the namespace selection from goroutines, so the
+	// catalog fields change under a.mu.
 	a.catalogPins = state.Pins
 	a.catalogFiles = state.Files
+	a.catalogNamespaces = state.Namespaces
+	a.mu.Unlock()
 	a.applyCatalogFiles()
 }
 
@@ -244,7 +256,10 @@ func (a *App) saveCatalog() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	body, err := json.Marshal(catalogState{Pins: a.catalogPins, Files: a.catalogFiles})
+	a.mu.Lock()
+	state := catalogState{Pins: a.catalogPins, Files: a.catalogFiles, Namespaces: a.catalogNamespaces}
+	a.mu.Unlock()
+	body, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}

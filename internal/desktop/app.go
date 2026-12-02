@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -36,6 +37,10 @@ type Confirm struct {
 	Cascade      string
 	Prune        bool
 	Targets      []syncTarget
+	// Drain carries the options a node drain dialog captured.
+	Drain cluster.DrainOptions
+	// Delete carries propagation, grace, and force for a delete dialog.
+	Delete cluster.DeleteOptions
 }
 
 // syncTarget is one Application captured for a fleet sync or refresh.
@@ -112,6 +117,7 @@ type App struct {
 	helmDiff      *editor.DiffState
 	helmBusy      bool
 	helmDry       bool
+	helmUpgrade   bool
 	helmErr       string
 
 	syncRev     string
@@ -160,9 +166,92 @@ type App struct {
 
 	sidebarWidth float32
 	sideDrag     float32
-	menuQuery    string
+	// detailWidth is the detail card's dragged width for this window; 0 is
+	// the default.
+	detailWidth float32
+	menuQuery   string
 
-	watchCancel context.CancelFunc
+	watchCancel   context.CancelFunc
+	metricsCancel context.CancelFunc
+
+	// Window-wide caches for the open context. A missing access key means
+	// "not checked yet": callers draw normally until an answer arrives.
+	crds       []cluster.CRDInfo
+	crdsErr    string
+	crdsReady  bool
+	listAccess map[schema.GroupVersionResource]bool
+	verbAccess map[cluster.AccessCheck]bool
+	accessErr  string
+	// services is each namespace's Services ("context/namespace"), for the
+	// drawer's Related section.
+	services map[string]*serviceSet
+	// podHistory is each pod's metrics readings ("namespace/name") over the
+	// last podHistoryKeep, for the drawer's Metrics; metricsRange is the
+	// range it shows, an index into metricsRanges.
+	podHistory   map[string][]podSample
+	metricsRange int
+	// expanded is the open state of the drawer's disclosure rows (Labels,
+	// Environment, …), by object and row.
+	expanded map[string]*bool
+
+	// catalogNamespaces is the persisted namespace selection per context.
+	catalogNamespaces map[string][]string
+
+	// Helm repositories are Helm's local config, not per tab.
+	helmRepos    []cluster.HelmRepo
+	helmReposErr string
+	helmRepoName string
+	helmRepoURL  string
+
+	// liveWatches holds one WatchResource per tab id.
+	liveWatches map[string]*liveWatch
+
+	// Per-tab projection; tabBody holds the copy for tabs not in front.
+	nsFilter map[string]bool
+	nsOpen   bool
+	nsQuery  string
+	describe *describeScreen
+	// nav is the tab's drawer history: empty closes the drawer, the last
+	// entry is the object it shows.
+	nav []cluster.Identity
+
+	logNamespace  string
+	logContainer  string
+	logSelector   string
+	logPrevious   bool
+	logTimestamps bool
+	logSince      int64
+
+	// secretValues maps "namespace/name/key" to a revealed value. It is
+	// transient: a tab switch drops it and it is never saved into a tabBody.
+	secretValues map[string]string
+
+	detailKey     string
+	detailConfig  *cluster.ConfigData
+	detailSecret  *cluster.SecretInfo
+	detailObject  *unstructured.Unstructured
+	detailErr     string
+	detailLoading bool
+
+	helmVersion       string
+	helmHistory       []cluster.HelmRevision
+	helmDetail        *cluster.HelmReleaseDetail
+	helmDetailKey     string
+	helmDetailErr     string
+	helmDetailLoading bool
+	helmChartQuery    string
+	helmCharts        []cluster.HelmChart
+	helmChartsErr     string
+	helmChartsLoading bool
+}
+
+// liveWatch is one tab's WatchResource. key names what it watches
+// ("group/version/resource@namespace") so a screen change can tell whether
+// to restart it; timer debounces refetches.
+type liveWatch struct {
+	key   string
+	stop  func()
+	timer *time.Timer
 }
 
 // New returns an app on session. The window opens before the shell import
@@ -245,6 +334,7 @@ func (a *App) Bootstrap(ctx context.Context) {
 	}
 	a.loadContexts()
 	a.startWatch(ctx)
+	a.onContextOpened()
 	a.refreshMetrics(ctx)
 	a.invalidate()
 }
@@ -275,6 +365,7 @@ func (a *App) startWatch(ctx context.Context) {
 	a.events = map[string]*corev1.Event{}
 	a.workloadObjects = map[string]runtime.Object{}
 	a.samples = nil
+	a.podHistory = nil
 	a.usage = cluster.Usage{}
 	a.usageErr = nil
 	a.seen = map[string]bool{}
@@ -290,23 +381,45 @@ func (a *App) startWatch(ctx context.Context) {
 	go a.settleWatch(wctx)
 }
 
+// refreshMetrics replaces the metrics poller: the previous loop is cancelled
+// first, so a context switch never leaves two pollers running.
 func (a *App) refreshMetrics(ctx context.Context) {
-	go func() {
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		for {
-			call, cancel := context.WithTimeout(ctx, 12*time.Second)
-			usage, err := a.session.Usage(call)
-			cancel()
-			a.noteUsage(usage, err)
-			a.invalidate()
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
+	go a.pollMetrics(a.restartMetrics(ctx))
+}
+
+// restartMetrics cancels the running poller and returns the new loop's
+// context.
+func (a *App) restartMetrics(ctx context.Context) context.Context {
+	mctx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	if a.metricsCancel != nil {
+		a.metricsCancel()
+	}
+	a.metricsCancel = cancel
+	a.mu.Unlock()
+	return mctx
+}
+
+// pollMetrics samples every 15 seconds until ctx ends. A sample that returns
+// after cancellation is dropped, so an old context cannot overwrite a new one.
+func (a *App) pollMetrics(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		call, cancel := context.WithTimeout(ctx, 12*time.Second)
+		usage, err := a.session.Usage(call)
+		cancel()
+		if ctx.Err() != nil {
+			return
 		}
-	}()
+		a.noteUsage(usage, err)
+		a.invalidate()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // noteUsage records a metrics-client result. A missing API does not append
@@ -325,6 +438,7 @@ func (a *App) noteUsage(usage cluster.Usage, err error) {
 		Nodes: append([]cluster.NodeUsage(nil), usage.Nodes...),
 	})
 	a.samples = overview.Trim(a.samples, time.Now())
+	a.notePodUsageLocked(usage, time.Now())
 }
 
 func (a *App) onWatch(ev cluster.WatchEvent) {
@@ -430,6 +544,7 @@ func (a *App) switchContext(name string) {
 		a.errText = ""
 		a.mu.Unlock()
 		a.startWatch(context.Background())
+		a.onContextOpened()
 		a.refreshMetrics(context.Background())
 		a.loadList(a.Selected())
 		a.invalidate()
@@ -476,7 +591,11 @@ func (a *App) view(c *ui.Context) {
 				})
 			})
 		})
-		a.drawDetailPanel(c, t)
+		if a.detailPanel != nil {
+			a.drawDetailPanel(c, t)
+		} else if screen := a.tabs.Screen(a.active); screen != "" && a.activeDetail() == nil && a.mode == "" {
+			a.drawResourceDrawer(c, t, screen)
+		}
 	})
 	a.tabKeys(shell)
 }
@@ -491,6 +610,8 @@ func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, 
 			a.drawExec(c, t)
 		case "yaml":
 			a.drawYAML(c, t)
+		case "describe":
+			a.drawDescribe(c, t)
 		}
 		a.confirmDialog(c, t, confirm)
 		return
@@ -681,12 +802,17 @@ func confirmExtra(confirm *Confirm) string {
 		return fmt.Sprintf("%d applications", len(confirm.Targets))
 	case "hard-refresh":
 		return "Hard refresh drops the manifest cache"
+	case "rollback":
+		return fmt.Sprintf("Revision: %d", confirm.Revision)
 	default:
 		return ""
 	}
 }
 
 func labelFor(id string) string {
+	if label, ok := crScreenLabel(id); ok {
+		return label
+	}
 	for _, section := range Sections() {
 		for _, item := range section.Items {
 			if item.ID == id {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -36,12 +37,12 @@ type ApplyPreview struct {
 }
 
 // DryRunApply runs a server-side apply with DryRun=All. It does not write.
+// A namespaced object whose YAML has no namespace is placed in the
+// context's default namespace ("default" when the kubeconfig sets none);
+// the preview identity carries that namespace. A cluster-scoped object that
+// names a namespace is refused.
 func (s *Session) DryRunApply(ctx context.Context, yamlBody string) (*ApplyPreview, error) {
-	obj, gvk, data, err := parseApplyBody(yamlBody)
-	if err != nil {
-		return nil, err
-	}
-	gvr, err := s.resolveGVK(gvk)
+	doc, err := s.prepareApply(yamlBody)
 	if err != nil {
 		return nil, err
 	}
@@ -49,11 +50,11 @@ func (s *Session) DryRunApply(ctx context.Context, yamlBody string) (*ApplyPrevi
 	if err != nil {
 		return nil, err
 	}
-	ri := resourceFor(dyn, gvr, obj.GetNamespace())
+	ri := resourceFor(dyn, doc.gvr, doc.obj.GetNamespace())
 
 	live := ""
 	action := "create"
-	cur, err := ri.Get(ctx, obj.GetName(), metav1.GetOptions{})
+	cur, err := ri.Get(ctx, doc.obj.GetName(), metav1.GetOptions{})
 	if err == nil {
 		action = "update"
 		live, err = sanitizedYAML(cur)
@@ -65,7 +66,7 @@ func (s *Session) DryRunApply(ctx context.Context, yamlBody string) (*ApplyPrevi
 	}
 
 	force := true
-	predicted, err := ri.Patch(ctx, obj.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
+	predicted, err := ri.Patch(ctx, doc.obj.GetName(), types.ApplyPatchType, doc.data, metav1.PatchOptions{
 		FieldManager: fieldManager,
 		Force:        &force,
 		DryRun:       []string{metav1.DryRunAll},
@@ -78,12 +79,7 @@ func (s *Session) DryRunApply(ctx context.Context, yamlBody string) (*ApplyPrevi
 		return nil, err
 	}
 	return &ApplyPreview{
-		Identity: Identity{
-			GVR:       gvr,
-			Kind:      gvk.Kind,
-			Namespace: obj.GetNamespace(),
-			Name:      obj.GetName(),
-		},
+		Identity:  doc.identity(),
 		Action:    action,
 		Live:      live,
 		Predicted: after,
@@ -92,34 +88,95 @@ func (s *Session) DryRunApply(ctx context.Context, yamlBody string) (*ApplyPrevi
 
 // Apply writes yamlBody. id is the identity captured when the dialog opened.
 // A mismatch is refused so a later selection cannot retarget the write.
+// Namespace defaulting matches DryRunApply, so the identity of a preview
+// built from a body without a namespace still matches.
 func (s *Session) Apply(ctx context.Context, id Identity, yamlBody string) error {
+	doc, err := s.prepareApply(yamlBody)
+	if err != nil {
+		return err
+	}
+	if err := identityMatches(id, doc.obj, doc.gvk.Kind); err != nil {
+		return err
+	}
+	return s.patchApply(ctx, doc)
+}
+
+// applyDoc is one parsed, resolved, namespace-defaulted document.
+type applyDoc struct {
+	obj  *unstructured.Unstructured
+	gvk  schema.GroupVersionKind
+	gvr  schema.GroupVersionResource
+	data []byte
+}
+
+func (d *applyDoc) identity() Identity {
+	return Identity{GVR: d.gvr, Kind: d.gvk.Kind, Namespace: d.obj.GetNamespace(), Name: d.obj.GetName()}
+}
+
+func (s *Session) prepareApply(yamlBody string) (*applyDoc, error) {
 	obj, gvk, data, err := parseApplyBody(yamlBody)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := identityMatches(id, obj, gvk.Kind); err != nil {
-		return err
-	}
-	gvr, err := s.resolveGVK(gvk)
+	gvr, namespaced, err := s.resolveScope(gvk)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	switch {
+	case namespaced && obj.GetNamespace() == "":
+		ns := s.Namespace()
+		if ns == "" {
+			ns = metav1.NamespaceDefault
+		}
+		obj.SetNamespace(ns)
+		data, err = json.Marshal(obj.Object)
+		if err != nil {
+			return nil, errors.New("invalid YAML")
+		}
+	case !namespaced && obj.GetNamespace() != "":
+		return nil, fmt.Errorf("%s is cluster-scoped and cannot have a namespace", gvk.Kind)
+	}
+	return &applyDoc{obj: obj, gvk: gvk, gvr: gvr, data: data}, nil
+}
+
+func (s *Session) patchApply(ctx context.Context, doc *applyDoc) error {
 	dyn, err := s.dynamicClient()
 	if err != nil {
 		return err
 	}
 	force := true
-	_, err = resourceFor(dyn, gvr, obj.GetNamespace()).Patch(ctx, obj.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
+	_, err = resourceFor(dyn, doc.gvr, doc.obj.GetNamespace()).Patch(ctx, doc.obj.GetName(), types.ApplyPatchType, doc.data, metav1.PatchOptions{
 		FieldManager: fieldManager,
 		Force:        &force,
 	})
 	return err
 }
 
-// Delete removes the captured object. It does not look at the current selection.
+// Delete removes the captured object with the server's default propagation
+// and grace period. It does not look at the current selection.
 func (s *Session) Delete(ctx context.Context, id Identity) error {
+	return s.DeleteWith(ctx, id, DeleteOptions{})
+}
+
+// DeleteOptions tunes DeleteWith. Propagation is "", "Foreground",
+// "Background", or "Orphan"; "" leaves the server default. Force sets the
+// grace period to zero and is allowed only for Pods.
+type DeleteOptions struct {
+	Propagation        string
+	GracePeriodSeconds *int64
+	Force              bool
+}
+
+// DeleteWith removes the captured object with explicit options. It never
+// reads the current selection. Invalid options are refused before any
+// request is sent. It is not a dry run: the object is deleted.
+func (s *Session) DeleteWith(ctx context.Context, id Identity, opts DeleteOptions) error {
 	if id.Name == "" {
 		return errors.New("delete requires a name")
+	}
+	del, err := deleteOptions(id, opts)
+	if err != nil {
+		return err
 	}
 	gvr, err := s.gvrForIdentity(id)
 	if err != nil {
@@ -129,7 +186,35 @@ func (s *Session) Delete(ctx context.Context, id Identity) error {
 	if err != nil {
 		return err
 	}
-	return resourceFor(dyn, gvr, id.Namespace).Delete(ctx, id.Name, metav1.DeleteOptions{})
+	return resourceFor(dyn, gvr, id.Namespace).Delete(ctx, id.Name, del)
+}
+
+func deleteOptions(id Identity, opts DeleteOptions) (metav1.DeleteOptions, error) {
+	var out metav1.DeleteOptions
+	switch opts.Propagation {
+	case "":
+	case string(metav1.DeletePropagationForeground), string(metav1.DeletePropagationBackground), string(metav1.DeletePropagationOrphan):
+		policy := metav1.DeletionPropagation(opts.Propagation)
+		out.PropagationPolicy = &policy
+	default:
+		return out, fmt.Errorf("unknown propagation %q", opts.Propagation)
+	}
+	if opts.GracePeriodSeconds != nil {
+		if *opts.GracePeriodSeconds < 0 {
+			return out, errors.New("grace period must not be negative")
+		}
+		grace := *opts.GracePeriodSeconds
+		out.GracePeriodSeconds = &grace
+	}
+	if opts.Force {
+		isPod := id.Kind == "Pod" || (id.Kind == "" && id.GVR.Group == "" && id.GVR.Resource == "pods")
+		if !isPod {
+			return out, fmt.Errorf("force delete is only for pods, not %q", id.Kind)
+		}
+		zero := int64(0)
+		out.GracePeriodSeconds = &zero
+	}
+	return out, nil
 }
 
 // Scale sets replicas on a Deployment, StatefulSet, or ReplicaSet.
@@ -296,6 +381,27 @@ func (s *Session) resolveGVK(gvk schema.GroupVersionKind) (schema.GroupVersionRe
 	}
 	return schema.GroupVersionResource{}, fmt.Errorf("unsupported kind: %q", gvk.Kind)
 }
+
+// resolveScope is resolveGVK plus whether the kind is namespaced. Without a
+// mapper answer it falls back to the built-in table, where only Node and
+// Namespace are cluster-scoped.
+func (s *Session) resolveScope(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
+	s.mu.Lock()
+	mapper := s.mapper
+	s.mu.Unlock()
+	if mapper != nil {
+		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		if err == nil {
+			return mapping.Resource, mapping.Scope.Name() == meta.RESTScopeNameNamespace, nil
+		}
+	}
+	if gvr, ok := builtinGVR(gvk); ok {
+		return gvr, !builtinClusterScoped[gvk.Kind], nil
+	}
+	return schema.GroupVersionResource{}, false, fmt.Errorf("unsupported kind: %q", gvk.Kind)
+}
+
+var builtinClusterScoped = map[string]bool{"Node": true, "Namespace": true}
 
 func (s *Session) gvrForIdentity(id Identity) (schema.GroupVersionResource, error) {
 	if id.GVR.Resource != "" {

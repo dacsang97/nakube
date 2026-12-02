@@ -135,13 +135,13 @@ func rowFrom(node *corev1.Node, sample Sample, known bool, now time.Time) Row {
 		row.CPUKnown = true
 		row.CPU = float64(sample.CPUMilli)
 		row.CPUMax = float64(cpuMax)
-		row.CPUTip = usageTip("CPU", milliText(sample.CPUMilli), milliText(cpuMax), row.CPU, row.CPUMax)
+		row.CPUTip = usageTip("CPU", kit.MilliText(sample.CPUMilli), kit.MilliText(cpuMax), row.CPU, row.CPUMax)
 	}
 	if known && memOK {
 		row.MemKnown = true
 		row.Mem = float64(sample.MemoryBytes)
 		row.MemMax = float64(memMax)
-		row.MemTip = usageTip("Memory", byteText(sample.MemoryBytes), byteText(memMax), row.Mem, row.MemMax)
+		row.MemTip = usageTip("Memory", kit.ByteText(sample.MemoryBytes), kit.ByteText(memMax), row.Mem, row.MemMax)
 	}
 	row.search = strings.Join([]string{
 		row.Name, row.Status, row.Roles, row.Version, row.condText, strings.Join(taints, " "),
@@ -360,7 +360,7 @@ func cpuResource(list corev1.ResourceList) string {
 	if !ok {
 		return ""
 	}
-	return milliText(q.MilliValue())
+	return kit.MilliText(q.MilliValue())
 }
 
 func bytesResource(list corev1.ResourceList, name corev1.ResourceName) string {
@@ -368,7 +368,7 @@ func bytesResource(list corev1.ResourceList, name corev1.ResourceName) string {
 	if !ok {
 		return ""
 	}
-	return byteText(q.Value())
+	return kit.ByteText(q.Value())
 }
 
 func countResource(list corev1.ResourceList, name corev1.ResourceName) string {
@@ -400,31 +400,6 @@ func usageTip(kind, used, total string, value, hi float64) string {
 		return kind
 	}
 	return fmt.Sprintf("%s %s / %s, %.0f%%", kind, used, total, value/hi*100)
-}
-
-func milliText(milli int64) string {
-	if milli%1000 == 0 {
-		return strconv.FormatInt(milli/1000, 10)
-	}
-	return strconv.FormatInt(milli, 10) + "m"
-}
-
-func byteText(n int64) string {
-	const (
-		ki = 1024
-		mi = 1024 * ki
-		gi = 1024 * mi
-	)
-	switch {
-	case n >= gi:
-		return fmt.Sprintf("%.1f Gi", float64(n)/float64(gi))
-	case n >= mi:
-		return fmt.Sprintf("%.1f Mi", float64(n)/float64(mi))
-	case n >= ki:
-		return fmt.Sprintf("%.1f Ki", float64(n)/float64(ki))
-	default:
-		return fmt.Sprintf("%d B", n)
-	}
 }
 
 func sortRows(rows []Row, column string, desc bool) {

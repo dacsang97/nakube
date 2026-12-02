@@ -2,19 +2,20 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 	"github.com/dacsang97/nakube/internal/views/resource"
 	"github.com/dacsang97/nakube/internal/views/workloads"
 )
@@ -28,8 +29,13 @@ type listRow struct {
 	Forward   *cluster.Forward
 }
 
+// panelResourceActions returns the detail header's edit and remove actions.
+// A remove action the user may not perform is left out.
 func (a *App) panelResourceActions(row listRow) (func(), func()) {
 	editAction, removeAction := resource.HeaderActions(row.Identity.Kind)
+	if removeAction != "" && !a.actionAllowed(row, removeAction) {
+		removeAction = ""
+	}
 	action := func(name string) func() {
 		if name == "" {
 			return nil
@@ -50,6 +56,7 @@ type listSnap struct {
 }
 
 func (a *App) drawMain(c *ui.Context, t *ui.Theme, id string, snap listSnap) {
+	a.syncLiveWatch(id)
 	if a.mode == "logs" {
 		a.drawLogs(c, t)
 		return
@@ -88,6 +95,13 @@ func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSna
 	for i, row := range snap.rows {
 		rows[i] = resource.Row{Kind: row.Identity.Kind, Name: row.Name, Cells: row.Cells}
 	}
+	a.mu.Lock()
+	filtered := a.namespaceFilteredLocked(selected)
+	a.mu.Unlock()
+	var tools func()
+	if filtered {
+		tools = a.namespaceSelector(c, t)
+	}
 	list := resource.List{
 		Title:    labelFor(selected),
 		Err:      snap.err,
@@ -97,34 +111,58 @@ func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSna
 		Columns:  cols,
 		Rows:     rows,
 		Selected: &a.row,
-		ScaleTo:  &a.scaleTo,
-		Local:    &a.forwardLocal,
-		Remote:   &a.forwardRemote,
-		Revision: &a.rollbackRev,
-		OnAction: func(index int, action string) {
-			if index < 0 || index >= len(snap.rows) {
-				return
-			}
-			a.runAction(snap.rows[index], action)
-		},
+		Query:    &a.listQuery,
+		Tools:    tools,
 	}
+	if !isLive(selected) {
+		list.OnRefresh = func() { a.loadList(selected) }
+	}
+	if selected != "helm" && selected != "port-forwards" {
+		// Every Kubernetes object list, CRD screens included, can start a
+		// new resource; Helm releases and forwards are not API objects.
+		list.OnCreate = a.OpenCreate
+	}
+	// With a query, a.row is a position among the visible rows; Draw maps
+	// it back, so selection.Index always indexes snap.rows.
 	selection := resource.Draw(c, t, list)
-	if selection.Valid {
-		row := snap.rows[selection.Index]
-		onEdit, onRemove := a.panelResourceActions(row)
-		a.offerDetailPanel(selection.Changed, true, shellDetailPanel{
-			title:    row.Identity.Kind + ": " + row.Name,
-			label:    row.Identity.Kind + " details panel",
-			copyText: row.Name,
-			onEdit:   onEdit,
-			onRemove: onRemove,
-			draw: func(c *ui.Context, t *ui.Theme) {
-				resource.Detail(c, t, list, selection.Index)
-			},
-		})
-	} else {
-		a.offerDetailPanel(selection.Changed, false, shellDetailPanel{})
+	if selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(snap.rows[selection.Index].Identity)
 	}
+}
+
+// selectedRowLocked is the row the list selection points at. a.row is a
+// position among the rows drawList shows (after the namespace filter and
+// the search query), not an index into a.listRows; this resolves it the
+// same way resource.Draw does. Callers hold a.mu.
+func (a *App) selectedRowLocked(id string) (listRow, bool) {
+	snap := a.snapshotLocked(id)
+	idx := a.row
+	if q := strings.TrimSpace(a.listQuery); q != "" {
+		rows := make([]resource.Row, len(snap.rows))
+		for i, row := range snap.rows {
+			rows[i] = resource.Row{Kind: row.Identity.Kind, Name: row.Name, Cells: row.Cells}
+		}
+		shown := resource.Filter(rows, q)
+		if idx < 0 || idx >= len(shown) {
+			return listRow{}, false
+		}
+		idx = shown[idx]
+	}
+	if idx < 0 || idx >= len(snap.rows) {
+		return listRow{}, false
+	}
+	return snap.rows[idx], true
+}
+
+// namespaceFilteredLocked reports a screen whose rows follow the namespace
+// selection and which shows the selector. Callers hold a.mu.
+func (a *App) namespaceFilteredLocked(id string) bool {
+	switch {
+	case id == "pods", id == "workloads", id == "helm", isControllerScreen(id), strings.HasPrefix(id, "istio-"):
+		return true
+	}
+	kind, ok := a.kindForScreenLocked(id)
+	return ok && !kind.Cluster
 }
 
 func emptyText(id string) string {
@@ -148,9 +186,11 @@ func watchKind(id string) string {
 		return "Namespace"
 	case "events":
 		return "Event"
-	default:
-		return ""
 	}
+	if isControllerScreen(id) {
+		return workloadKind(id).Kind
+	}
+	return ""
 }
 
 func placeholderColumns(id string) []string {
@@ -160,32 +200,45 @@ func placeholderColumns(id string) []string {
 	case "argo-applications":
 		return []string{"Namespace", "Name", "Sync", "Health"}
 	case "pods":
-		return []string{"Namespace", "Name", "Phase", "Ready"}
+		return podColumns()
 	case "workloads":
 		return []string{"Phase", "Pods"}
 	case "port-forwards":
 		return []string{"Namespace", "Pod", "Local", "Remote"}
-	default:
-		return []string{"Namespace", "Name", "Age"}
 	}
+	if isControllerScreen(id) {
+		return append([]string{"Namespace", "Name"}, controllerColumns(workloadKind(id).Kind)...)
+	}
+	return genericColumns()
 }
 
-func (a *App) runAction(row listRow, action string) {
-	switch action {
-	case "logs":
-		a.openLogs(row.Namespace, row.Name, "")
-	case "exec":
-		a.openExec(row.Namespace, row.Name, "")
-	case "yaml":
-		a.openYAML(row.Identity)
-	case "forward":
-		a.startForward(row)
-	case "stop":
-		a.stopForward(row.Forward)
-	default:
-		a.ask(row, action)
-	}
+// directActions run at once; every other action opens a confirm dialog and
+// runs through runConfirmed.
+var directActions = map[string]func(*App, listRow){
+	"logs":     func(a *App, row listRow) { a.openRowLogs(row) },
+	"exec":     func(a *App, row listRow) { a.openExec(row.Namespace, row.Name, "") },
+	"yaml":     func(a *App, row listRow) { a.openYAML(row.Identity) },
+	"describe": func(a *App, row listRow) { a.openDescribe(row.Identity) },
+	"forward":  func(a *App, row listRow) { a.startForward(row) },
+	"stop":     func(a *App, row listRow) { a.stopForward(row.Forward) },
+	"upgrade":  func(a *App, row listRow) { a.openHelmUpgrade(row.Namespace, row.Name) },
 }
+
+// errUnknownAction marks an action runConfirmed has no branch for.
+var errUnknownAction = errors.New("unknown action")
+
+func (a *App) runAction(row listRow, action string) {
+	if run, ok := directActions[action]; ok {
+		run(a, row)
+		return
+	}
+	a.ask(row, action)
+}
+
+// drainDefaults are the options a drain dialog captures: DaemonSet pods and
+// emptyDir data are expected on most nodes, like Lens's drain. Unmanaged pods
+// still refuse the drain.
+var drainDefaults = cluster.DrainOptions{IgnoreDaemonSets: true, DeleteEmptyDirData: true}
 
 func (a *App) ask(row listRow, action string) {
 	c := Confirm{
@@ -196,21 +249,25 @@ func (a *App) ask(row listRow, action string) {
 		Action:    action,
 		GVR:       row.Identity.GVR,
 	}
-	if action == "scale" {
+	switch action {
+	case "scale":
 		n, err := strconv.Atoi(strings.TrimSpace(a.scaleTo))
 		if err != nil || n < 0 {
 			a.setErr("replicas must be a number")
 			return
 		}
 		c.Replicas = int32(n)
-	}
-	if action == "rollback" {
+	case "rollback":
 		n, err := strconv.ParseInt(strings.TrimSpace(a.rollbackRev), 10, 64)
 		if err != nil || n < 0 {
 			a.setErr("revision must be a number")
 			return
 		}
 		c.Revision = n
+	case "drain":
+		c.Drain = drainDefaults
+	case "force-delete":
+		c.Delete = cluster.DeleteOptions{Force: true}
 	}
 	a.mu.Lock()
 	a.confirm = &c
@@ -226,13 +283,17 @@ func (a *App) applyConfirm() {
 	}
 	c := *a.confirm
 	a.confirm.Open = false
-	selected := a.selected
+	selected, owner := a.selected, a.active
 	a.mu.Unlock()
 	go func() {
 		err := a.runConfirmed(c)
 		if err != nil {
 			a.setErr(publicError(err))
 			return
+		}
+		switch c.Action {
+		case "delete", "force-delete", "evict", "uninstall":
+			a.dropNavFor(owner, cluster.Identity{Kind: c.Kind, Namespace: c.Namespace, Name: c.Name})
 		}
 		a.setErr("")
 		a.loadList(selected)
@@ -247,11 +308,30 @@ func (a *App) runConfirmed(c Confirm) error {
 		if c.Kind == "Application" {
 			return a.session.DeleteArgo(ctx, c.Namespace, c.Name, c.Cascade)
 		}
-		return a.session.Delete(ctx, id)
+		return a.session.DeleteWith(ctx, id, c.Delete)
+	case "force-delete":
+		opts := c.Delete
+		opts.Force = true
+		return a.session.DeleteWith(ctx, id, opts)
 	case "restart":
 		return a.session.Restart(ctx, id)
 	case "scale":
 		return a.session.Scale(ctx, id, c.Replicas)
+	case "cordon":
+		return a.session.Cordon(ctx, c.Name, true)
+	case "uncordon":
+		return a.session.Cordon(ctx, c.Name, false)
+	case "drain":
+		return a.session.Drain(ctx, c.Name, c.Drain)
+	case "evict":
+		return a.session.EvictPod(ctx, c.Namespace, c.Name)
+	case "trigger":
+		_, err := a.session.TriggerCronJob(ctx, c.Namespace, c.Name)
+		return err
+	case "suspend":
+		return a.session.SetCronJobSuspend(ctx, c.Namespace, c.Name, true)
+	case "resume":
+		return a.session.SetCronJobSuspend(ctx, c.Namespace, c.Name, false)
 	case "sync":
 		return a.session.SyncArgo(ctx, c.Namespace, c.Name, cluster.ArgoSyncOptions{Revision: c.SyncRevision, Prune: c.Prune})
 	case "sync-drift":
@@ -270,7 +350,7 @@ func (a *App) runConfirmed(c Confirm) error {
 	case "uninstall":
 		return a.session.HelmUninstall(ctx, c.Namespace, c.Name)
 	default:
-		return fmt.Errorf("unknown action %s", c.Action)
+		return fmt.Errorf("%w %s", errUnknownAction, c.Action)
 	}
 }
 
@@ -430,34 +510,45 @@ func isLive(id string) bool {
 	case "", "overview", "workloads", "pods", "nodes", "namespaces", "events", "port-forwards", "settings", "catalog":
 		return true
 	default:
-		return false
+		return isControllerScreen(id)
 	}
 }
 
 func (a *App) snapshotLocked(id string) listSnap {
+	filtered := a.namespaceFilteredLocked(id)
 	if isLive(id) {
 		cols, rows := a.liveRowsLocked(id)
+		if filtered {
+			rows = a.filterRowsLocked(rows)
+		}
 		return listSnap{columns: cols, rows: rows}
 	}
 	if a.listID != id {
 		return listSnap{loading: true}
 	}
 	rows := append([]listRow(nil), a.listRows...)
+	if filtered {
+		rows = a.filterRowsLocked(rows)
+	}
 	return listSnap{columns: append([]string(nil), a.listCols...), rows: rows, loading: a.listLoading, err: a.listErr, notice: a.listNotice}
 }
 
 func (a *App) liveRowsLocked(id string) ([]string, []listRow) {
-	switch id {
-	case "workloads":
-		return nil, nil
-	case "pods":
-		return podTable(a.pods)
-	case "port-forwards":
+	switch {
+	case id == "pods":
+		return podTable(a.pods, podUsageMap(a.usage))
+	case id == "port-forwards":
 		return forwardTable(a.forwards)
+	case isControllerScreen(id):
+		return controllerTable(id, a.workloadObjects, time.Now())
 	default:
+		// workloads draws its own page; nodes, namespaces, and events are
+		// inspect screens.
 		return nil, nil
 	}
 }
+
+const crdMissing = "CRD is not installed"
 
 func (a *App) fetchList(ctx context.Context, id string) ([]string, []listRow, string, error) {
 	switch {
@@ -469,34 +560,87 @@ func (a *App) fetchList(ctx context.Context, id string) ([]string, []listRow, st
 		return helmRows(rels)
 	case strings.HasPrefix(id, "istio-"):
 		return a.istioRows(ctx, id)
-	case workloadKind(id).Kind != "":
-		return a.genericRows(ctx, workloadKind(id), "")
-	default:
-		kind, ok := LookupKind(id)
-		if !ok {
-			return nil, nil, "", fmt.Errorf("unknown screen %s", id)
-		}
-		notice := ""
-		rows, err := a.session.ListGeneric(ctx, kind.GVR, "")
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				return []string{"Namespace", "Name", "Age"}, nil, "CRD is not installed", nil
-			}
-			return nil, nil, "", err
-		}
-		return genericColumns(), genericListRows(rows, kind.GVR, kindLabel(kind.ID)), notice, nil
 	}
+	a.mu.Lock()
+	kind, ok := a.kindForScreenLocked(id)
+	ready := a.crdsReady
+	ns := ""
+	if ok && !kind.Cluster {
+		ns = a.singleNamespaceLocked()
+	}
+	a.mu.Unlock()
+	if !ok {
+		if _, _, cr := crScreenParts(id); cr {
+			if !ready {
+				return genericColumns(), nil, "Custom resource definitions are still loading", nil
+			}
+			return genericColumns(), nil, crdMissing, nil
+		}
+		return nil, nil, "", fmt.Errorf("unknown screen %s", id)
+	}
+	return a.tableRows(ctx, kind, ns)
 }
 
-func (a *App) genericRows(ctx context.Context, kind namedKind, missing string) ([]string, []listRow, string, error) {
-	rows, err := a.session.ListGeneric(ctx, kind.GVR, "")
+// tableRows lists one kind as the server prints it. A missing API is the
+// "CRD is not installed" notice, not an error.
+func (a *App) tableRows(ctx context.Context, kind Kind, namespace string) ([]string, []listRow, string, error) {
+	table, err := a.session.ListTable(ctx, kind.GVR, namespace)
 	if err != nil {
-		if missing != "" && apierrors.IsNotFound(err) {
-			return genericColumns(), nil, missing, nil
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return genericColumns(), nil, crdMissing, nil
 		}
 		return nil, nil, "", err
 	}
-	return genericColumns(), genericListRows(rows, kind.GVR, kind.Kind), "", nil
+	cols, rows := tableListRows(table, kind.GVR, kind.Kind, time.Now())
+	return cols, rows, "", nil
+}
+
+// tableListRows lays out a server table as Namespace, Name, the default
+// (priority 0) server columns, then Age. An empty server cell is an em
+// dash; a row with no server Age uses its creation time.
+func tableListRows(table *cluster.ResourceTable, gvr schema.GroupVersionResource, kind string, now time.Time) ([]string, []listRow) {
+	cols := []string{"Namespace", "Name"}
+	var pick []int
+	age := -1
+	for i, col := range table.Columns {
+		switch {
+		case col.Name == "Age":
+			age = i
+		case col.Priority != 0, col.Name == "Name", col.Name == "Namespace":
+		default:
+			pick = append(pick, i)
+			cols = append(cols, col.Name)
+		}
+	}
+	cols = append(cols, "Age")
+	out := make([]listRow, 0, len(table.Rows))
+	for _, r := range table.Rows {
+		cells := make([]string, 0, len(cols))
+		cells = append(cells, r.Namespace, r.Name)
+		for _, i := range pick {
+			cell := ""
+			if i < len(r.Cells) {
+				cell = r.Cells[i]
+			}
+			cells = append(cells, orDash(cell))
+		}
+		ageText := ""
+		if age >= 0 && age < len(r.Cells) {
+			ageText = r.Cells[age]
+		}
+		if ageText == "" {
+			ageText = kit.Age(r.Created, now)
+		}
+		cells = append(cells, orDash(ageText))
+		out = append(out, listRow{
+			Cells:     cells,
+			Namespace: r.Namespace,
+			Name:      r.Name,
+			Identity:  cluster.Identity{GVR: gvr, Kind: kind, Namespace: r.Namespace, Name: r.Name},
+		})
+	}
+	sortRows(out)
+	return cols, out
 }
 
 func (a *App) istioRows(ctx context.Context, id string) ([]string, []listRow, string, error) {
@@ -509,23 +653,18 @@ func (a *App) istioRows(ctx context.Context, id string) ([]string, []listRow, st
 	if group == "" {
 		return nil, nil, "", fmt.Errorf("unknown istio screen %s", id)
 	}
-	resource := strings.TrimPrefix(id, "istio-")
-	var last error
+	plural := strings.TrimPrefix(id, "istio-")
+	a.mu.Lock()
+	ns := a.singleNamespaceLocked()
+	a.mu.Unlock()
 	for _, ver := range []string{"v1", "v1beta1"} {
-		gvr := schema.GroupVersionResource{Group: group, Version: ver, Resource: resource}
-		rows, err := a.session.ListGeneric(ctx, gvr, "")
-		if err == nil {
-			return genericColumns(), genericListRows(rows, gvr, istioKindName(id)), "", nil
-		}
-		last = err
-		if !apierrors.IsNotFound(err) {
-			return nil, nil, "", err
+		kind := Kind{ID: id, Kind: istioKindName(id), GVR: schema.GroupVersionResource{Group: group, Version: ver, Resource: plural}}
+		cols, rows, notice, err := a.tableRows(ctx, kind, ns)
+		if err != nil || notice == "" {
+			return cols, rows, notice, err
 		}
 	}
-	if apierrors.IsNotFound(last) {
-		return genericColumns(), nil, "CRD is not installed", nil
-	}
-	return nil, nil, "", last
+	return genericColumns(), nil, crdMissing, nil
 }
 
 type namedKind struct {
@@ -558,26 +697,6 @@ func genericColumns() []string {
 	return []string{"Namespace", "Name", "Age"}
 }
 
-func genericListRows(rows []cluster.GenericRow, gvr schema.GroupVersionResource, kind string) []listRow {
-	out := make([]listRow, 0, len(rows))
-	now := time.Now()
-	for _, row := range rows {
-		out = append(out, listRow{
-			Cells:     []string{row.Namespace, row.Name, ageText(row.Created, now)},
-			Namespace: row.Namespace,
-			Name:      row.Name,
-			Identity:  cluster.Identity{GVR: gvr, Kind: kind, Namespace: row.Namespace, Name: row.Name},
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Namespace == out[j].Namespace {
-			return out[i].Name < out[j].Name
-		}
-		return out[i].Namespace < out[j].Namespace
-	})
-	return out
-}
-
 func helmRows(rels []cluster.HelmRelease) ([]string, []listRow, string, error) {
 	cols := []string{"Namespace", "Name", "Chart", "Revision", "Status"}
 	out := make([]listRow, 0, len(rels))
@@ -589,18 +708,13 @@ func helmRows(rels []cluster.HelmRelease) ([]string, []listRow, string, error) {
 			Identity:  cluster.Identity{Kind: "Release", Namespace: rel.Namespace, Name: rel.Name},
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Namespace == out[j].Namespace {
-			return out[i].Name < out[j].Name
-		}
-		return out[i].Namespace < out[j].Namespace
-	})
+	sortRows(out)
 	return cols, out, "", nil
 }
 
 func (a *App) drawWorkloads(c *ui.Context, t *ui.Theme) {
 	a.mu.Lock()
-	objects := workloadSlice(a.workloadObjects)
+	objects := a.filterObjectsLocked(workloadSlice(a.workloadObjects))
 	loading := a.errText == "" && !a.workloadsReadyLocked() && len(objects) == 0
 	contextName := a.current
 	a.mu.Unlock()
@@ -612,31 +726,32 @@ func (a *App) drawWorkloads(c *ui.Context, t *ui.Theme) {
 		keys[i] = row.Key
 	}
 	a.bindList(keys)
-	selection := workloads.Draw(c, t, page, contextName, &a.listQuery, &a.listFilter, &a.listState, loading, time.Now(), a.openPage)
-	item := selection.Row
-	kind := workloadKind(item.KindID)
-	row := listRow{
-		Namespace: item.Namespace,
-		Name:      item.Name,
-		Identity: cluster.Identity{
-			GVR:       kind.GVR,
+	selection := workloads.Draw(c, t, page, contextName, a.namespaceSelector(c, t), &a.listQuery, &a.listFilter, &a.listState, loading, time.Now(), a.openPage)
+	if item := selection.Row; selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(cluster.Identity{
+			GVR:       workloadKind(item.KindID).GVR,
 			Kind:      item.Kind,
 			Namespace: item.Namespace,
 			Name:      item.Name,
-		},
+		})
 	}
-	onEdit, onRemove := a.panelResourceActions(row)
-	a.offerDetailPanel(selection.Changed, selection.Valid, shellDetailPanel{
-		title:    item.Kind + ": " + item.Name,
-		label:    "Workload details panel",
-		copyText: item.Name,
-		onEdit:   onEdit,
-		onRemove: onRemove,
-		draw: func(c *ui.Context, t *ui.Theme) {
-			workloads.Detail(c, t, item, time.Now())
-		},
-	})
 	a.finishInspect(keys)
+}
+
+// filterObjectsLocked keeps watched objects inside the namespace selection.
+func (a *App) filterObjectsLocked(objects []runtime.Object) []runtime.Object {
+	sel := a.namespaceSelectionLocked()
+	if len(sel) == 0 {
+		return objects
+	}
+	out := objects[:0:0]
+	for _, obj := range objects {
+		acc, err := meta.Accessor(obj)
+		if err != nil || acc.GetNamespace() == "" || sel[acc.GetNamespace()] {
+			out = append(out, obj)
+		}
+	}
+	return out
 }
 
 func (a *App) workloadsReadyLocked() bool {
@@ -658,29 +773,6 @@ func workloadSlice(items map[string]runtime.Object) []runtime.Object {
 	return out
 }
 
-func podTable(pods map[string]*corev1.Pod) ([]string, []listRow) {
-	gvr := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
-	out := make([]listRow, 0, len(pods))
-	for _, pod := range pods {
-		if pod == nil {
-			continue
-		}
-		out = append(out, listRow{
-			Cells:     []string{pod.Namespace, pod.Name, string(pod.Status.Phase), readyCount(pod)},
-			Namespace: pod.Namespace,
-			Name:      pod.Name,
-			Identity:  cluster.Identity{GVR: gvr, Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name},
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Namespace == out[j].Namespace {
-			return out[i].Name < out[j].Name
-		}
-		return out[i].Namespace < out[j].Namespace
-	})
-	return []string{"Namespace", "Name", "Phase", "Ready"}, out
-}
-
 func forwardTable(items []*cluster.Forward) ([]string, []listRow) {
 	out := make([]listRow, 0, len(items))
 	for _, fw := range items {
@@ -696,93 +788,6 @@ func forwardTable(items []*cluster.Forward) ([]string, []listRow) {
 		})
 	}
 	return []string{"Namespace", "Pod", "Local", "Remote"}, out
-}
-
-func readyCount(pod *corev1.Pod) string {
-	var ready, total int
-	for _, cs := range pod.Status.ContainerStatuses {
-		total++
-		if cs.Ready {
-			ready++
-		}
-	}
-	return fmt.Sprintf("%d/%d", ready, total)
-}
-
-func ageText(created, now time.Time) string {
-	if created.IsZero() {
-		return ""
-	}
-	d := now.Sub(created)
-	if d < 0 {
-		d = 0
-	}
-	return d.Truncate(time.Second).String()
-}
-
-func kindLabel(id string) string {
-	switch id {
-	case "nodes":
-		return "Node"
-	case "namespaces":
-		return "Namespace"
-	case "events":
-		return "Event"
-	case "leases":
-		return "Lease"
-	case "services":
-		return "Service"
-	case "ingresses":
-		return "Ingress"
-	case "endpointslices":
-		return "EndpointSlice"
-	case "networkpolicies":
-		return "NetworkPolicy"
-	case "ingressclasses":
-		return "IngressClass"
-	case "configmaps":
-		return "ConfigMap"
-	case "secrets":
-		return "Secret"
-	case "horizontalpodautoscalers":
-		return "HorizontalPodAutoscaler"
-	case "limitranges":
-		return "LimitRange"
-	case "resourcequotas":
-		return "ResourceQuota"
-	case "poddisruptionbudgets":
-		return "PodDisruptionBudget"
-	case "persistentvolumes":
-		return "PersistentVolume"
-	case "persistentvolumeclaims":
-		return "PersistentVolumeClaim"
-	case "volumeattachments":
-		return "VolumeAttachment"
-	case "storageclasses":
-		return "StorageClass"
-	case "csidrivers":
-		return "CSIDriver"
-	case "csinodes":
-		return "CSINode"
-	case "serviceaccounts":
-		return "ServiceAccount"
-	case "roles":
-		return "Role"
-	case "rolebindings":
-		return "RoleBinding"
-	case "clusterroles":
-		return "ClusterRole"
-	case "clusterrolebindings":
-		return "ClusterRoleBinding"
-	case "crds":
-		return "CustomResourceDefinition"
-	case "priorityclasses":
-		return "PriorityClass"
-	case "runtimeclasses":
-		return "RuntimeClass"
-	default:
-		return id
-	}
 }
 
 func istioKindName(id string) string {

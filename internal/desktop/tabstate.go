@@ -3,10 +3,12 @@ package desktop
 import (
 	"context"
 	"io"
+	"slices"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/dacsang97/nakube/internal/cluster"
 )
@@ -45,6 +47,7 @@ type tabBody struct {
 	helmDiff      *editor.DiffState
 	helmBusy      bool
 	helmDry       bool
+	helmUpgrade   bool
 	helmErr       string
 
 	syncRev     string
@@ -78,6 +81,57 @@ type tabBody struct {
 	argoProjectsReady bool
 	argoReposReady    bool
 	argoClustersReady bool
+
+	nsFilter map[string]bool
+	nsOpen   bool
+	nsQuery  string
+	describe *describeScreen
+	nav      []cluster.Identity
+
+	logNamespace  string
+	logContainer  string
+	logSelector   string
+	logPrevious   bool
+	logTimestamps bool
+	logSince      int64
+
+	detailKey     string
+	detailConfig  *cluster.ConfigData
+	detailSecret  *cluster.SecretInfo
+	detailObject  *unstructured.Unstructured
+	detailErr     string
+	detailLoading bool
+
+	helmVersion       string
+	helmHistory       []cluster.HelmRevision
+	helmDetail        *cluster.HelmReleaseDetail
+	helmDetailKey     string
+	helmDetailErr     string
+	helmDetailLoading bool
+	helmChartQuery    string
+	helmCharts        []cluster.HelmChart
+	helmChartsErr     string
+	helmChartsLoading bool
+}
+
+// describeScreen is one describe tab. Async results compare the pointer,
+// like yamlScreen, so a closed or replaced tab drops a late answer.
+type describeScreen struct {
+	Identity cluster.Identity
+	Text     string
+	Err      string
+	Loading  bool
+}
+
+func cloneNamespaces(in map[string]bool) map[string]bool {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func newTabBody() *tabBody {
@@ -198,6 +252,7 @@ func saveInto(a *App, b *tabBody) {
 	b.helmDiff = a.helmDiff
 	b.helmBusy = a.helmBusy
 	b.helmDry = a.helmDry
+	b.helmUpgrade = a.helmUpgrade
 	b.helmErr = a.helmErr
 	b.syncRev = a.syncRev
 	b.cascadeMode = a.cascadeMode
@@ -228,6 +283,33 @@ func saveInto(a *App, b *tabBody) {
 	b.argoProjectsReady = a.argoProjectsReady
 	b.argoReposReady = a.argoReposReady
 	b.argoClustersReady = a.argoClustersReady
+	b.nsFilter = cloneNamespaces(a.nsFilter)
+	b.nsOpen = a.nsOpen
+	b.nsQuery = a.nsQuery
+	b.describe = a.describe
+	b.nav = slices.Clone(a.nav)
+	b.logNamespace = a.logNamespace
+	b.logContainer = a.logContainer
+	b.logSelector = a.logSelector
+	b.logPrevious = a.logPrevious
+	b.logTimestamps = a.logTimestamps
+	b.logSince = a.logSince
+	b.detailKey = a.detailKey
+	b.detailConfig = a.detailConfig
+	b.detailSecret = a.detailSecret
+	b.detailObject = a.detailObject
+	b.detailErr = a.detailErr
+	b.detailLoading = a.detailLoading
+	b.helmVersion = a.helmVersion
+	b.helmHistory = a.helmHistory
+	b.helmDetail = a.helmDetail
+	b.helmDetailKey = a.helmDetailKey
+	b.helmDetailErr = a.helmDetailErr
+	b.helmDetailLoading = a.helmDetailLoading
+	b.helmChartQuery = a.helmChartQuery
+	b.helmCharts = a.helmCharts
+	b.helmChartsErr = a.helmChartsErr
+	b.helmChartsLoading = a.helmChartsLoading
 	b.loaded = a.listID != "" && !a.listLoading
 }
 
@@ -257,6 +339,7 @@ func loadFrom(a *App, b *tabBody) {
 	a.helmDiff = b.helmDiff
 	a.helmBusy = b.helmBusy
 	a.helmDry = b.helmDry
+	a.helmUpgrade = b.helmUpgrade
 	a.helmErr = b.helmErr
 	a.syncRev = b.syncRev
 	a.cascadeMode = b.cascadeMode
@@ -288,6 +371,35 @@ func loadFrom(a *App, b *tabBody) {
 	a.argoProjectsReady = b.argoProjectsReady
 	a.argoReposReady = b.argoReposReady
 	a.argoClustersReady = b.argoClustersReady
+	a.nsFilter = cloneNamespaces(b.nsFilter)
+	a.nsOpen = b.nsOpen
+	a.nsQuery = b.nsQuery
+	a.describe = b.describe
+	a.nav = slices.Clone(b.nav)
+	a.logNamespace = b.logNamespace
+	a.logContainer = b.logContainer
+	a.logSelector = b.logSelector
+	a.logPrevious = b.logPrevious
+	a.logTimestamps = b.logTimestamps
+	a.logSince = b.logSince
+	// Revealed secret values never follow a tab switch.
+	a.secretValues = nil
+	a.detailKey = b.detailKey
+	a.detailConfig = b.detailConfig
+	a.detailSecret = b.detailSecret
+	a.detailObject = b.detailObject
+	a.detailErr = b.detailErr
+	a.detailLoading = b.detailLoading
+	a.helmVersion = b.helmVersion
+	a.helmHistory = b.helmHistory
+	a.helmDetail = b.helmDetail
+	a.helmDetailKey = b.helmDetailKey
+	a.helmDetailErr = b.helmDetailErr
+	a.helmDetailLoading = b.helmDetailLoading
+	a.helmChartQuery = b.helmChartQuery
+	a.helmCharts = b.helmCharts
+	a.helmChartsErr = b.helmChartsErr
+	a.helmChartsLoading = b.helmChartsLoading
 }
 
 func (a *App) projectListLocked(b *tabBody) {

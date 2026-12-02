@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -141,7 +142,18 @@ func TestWorkloadsPageUsesWatchedResources(t *testing.T) {
 	}
 }
 
-func TestWorkloadDetailsUseSeparateShellPanel(t *testing.T) {
+// besideMain reports whether r is a card right of the main content card,
+// as tall as it.
+func besideMain(t *testing.T, tt *ui.Tester, r ui.Rect) bool {
+	t.Helper()
+	main, ok := tt.Find("Main content panel")
+	if !ok {
+		t.Fatal("no main content panel")
+	}
+	return r.X-main.X-main.W == shellGap && r.Y == main.Y && r.H == main.H
+}
+
+func TestWorkloadRowOpensDrawerBesideList(t *testing.T) {
 	a := New(cluster.NewSession())
 	a.current = "dev"
 	a.router.Push("/workloads")
@@ -153,35 +165,28 @@ func TestWorkloadDetailsUseSeparateShellPanel(t *testing.T) {
 	}})
 
 	tt := ui.NewTester(a.view, 1280, 900)
-	if tt.HasText("Deployment: web") {
-		t.Fatal("details panel opened without a row selection")
+	if _, ok := tt.Find("Resource details"); ok {
+		t.Fatal("drawer opened without a row selection")
 	}
 	if err := tt.Click("web"); err != nil {
 		t.Fatal(err)
 	}
-	main, mainOK := tt.Find("Main content panel")
-	panel, panelOK := tt.Find("Workload details panel")
-	if !mainOK || !panelOK {
-		t.Fatalf("missing shell panels: main=%v detail=%v", mainOK, panelOK)
+	drawer, ok := tt.Find("Resource details")
+	if !ok || !besideMain(t, tt, drawer) {
+		t.Fatalf("drawer %v is not a card beside the list: %v", drawer, tt.Texts())
 	}
-	if panel.X-main.X-main.W != shellGap || panel.Y != main.Y || panel.H != main.H {
-		t.Fatalf("detail panel is not a separate aligned shell card: main=%+v detail=%+v", main, panel)
+	if !tt.HasText("Inventory") {
+		t.Fatal("the workloads list is gone under the drawer")
 	}
-	sideHeader, sideHeaderOK := tt.Find("Sidebar header")
-	mainHeader, mainHeaderOK := tt.Find("Main header")
-	detailHeader, detailHeaderOK := tt.Find("Detail panel header")
-	if !sideHeaderOK || !mainHeaderOK || !detailHeaderOK ||
-		detailHeader.Y != mainHeader.Y || detailHeader.H != mainHeader.H ||
-		detailHeader.Y != sideHeader.Y || detailHeader.H != sideHeader.H {
-		t.Fatalf("shell headers are not aligned: side=%+v main=%+v detail=%+v", sideHeader, mainHeader, detailHeader)
+	if countText(tt, "Deployment: web") != 1 {
+		t.Fatalf("the title is not the drawer's alone: %v", tt.Texts())
 	}
-	if !tt.HasText("Deployment: web") {
-		t.Fatal("selected workload details are missing")
+	sideHeader, mainHeader, drawerHeader := mustFind(t, tt, "Sidebar header"), mustFind(t, tt, "Main header"), mustFind(t, tt, "Detail header")
+	if drawerHeader.Y != mainHeader.Y || drawerHeader.Y != sideHeader.Y {
+		t.Fatalf("shell headers are not aligned: side=%+v main=%+v drawer=%+v", sideHeader, mainHeader, drawerHeader)
 	}
-	for _, want := range []string{"Copy name", "Edit", "Remove", "Close details"} {
-		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("workload detail header missing %q", want)
-		}
+	for _, want := range []string{"Copy name", "Edit", "Delete", "Close details"} {
+		mustFind(t, tt, want)
 	}
 	if err := tt.Click("Copy name"); err != nil {
 		t.Fatal(err)
@@ -189,22 +194,35 @@ func TestWorkloadDetailsUseSeparateShellPanel(t *testing.T) {
 	if got := tt.Clipboard(); got != "web" {
 		t.Fatalf("workload copy wrote %q", got)
 	}
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	confirm := a.confirm
+	a.mu.Unlock()
+	if confirm == nil || confirm.Action != "delete" || confirm.Kind != "Deployment" || confirm.Name != "web" {
+		t.Fatalf("delete dispatched %#v", confirm)
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tt.Click("Close details"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := tt.Find("Workload details panel"); ok {
-		t.Fatal("close left the details shell panel open")
+	if _, ok := tt.Find("Resource details"); ok || !tt.HasText("Inventory") {
+		t.Fatalf("X did not close the drawer: %v", tt.Texts())
 	}
 }
 
-func TestInspectScreensUseSharedShellPanel(t *testing.T) {
+func TestInspectRowsOpenDrawerBesideList(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
-		name, route, click, panel, detail string
+		name, route, click, title, detail string
+		noRemove                          bool // nodes are drained, not deleted
 		setup                             func(*App)
 	}{
 		{
-			name: "node", route: "/nodes", click: "cp", panel: "Node details panel", detail: "Test Linux",
+			name: "node", route: "/nodes", click: "cp", title: "Node: cp", detail: "Test Linux", noRemove: true,
 			setup: func(a *App) {
 				a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Node", Object: &corev1.Node{
 					ObjectMeta: metav1.ObjectMeta{Name: "cp", CreationTimestamp: metav1.NewTime(now.Add(-time.Hour))},
@@ -216,7 +234,7 @@ func TestInspectScreensUseSharedShellPanel(t *testing.T) {
 			},
 		},
 		{
-			name: "namespace", route: "/namespaces", click: "team", panel: "Namespace details panel", detail: "app=shop",
+			name: "namespace", route: "/namespaces", click: "team", title: "Namespace: team", detail: "app=shop",
 			setup: func(a *App) {
 				a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Namespace", Object: &corev1.Namespace{
 					ObjectMeta: metav1.ObjectMeta{Name: "team", Labels: map[string]string{"app": "shop"}},
@@ -225,14 +243,14 @@ func TestInspectScreensUseSharedShellPanel(t *testing.T) {
 			},
 		},
 		{
-			name: "event", route: "/events", click: "Pod/api", panel: "Event details panel", detail: "secret-token was not found",
+			name: "event", route: "/events", click: "Pod/api", title: "Event: api.1", detail: "secret-token was not found",
 			setup: func(a *App) {
 				a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Event", Object: &corev1.Event{
 					ObjectMeta:     metav1.ObjectMeta{Name: "api.1", Namespace: "prod"},
 					Type:           corev1.EventTypeWarning,
 					Reason:         "Failed",
 					Message:        "secret-token was not found",
-					InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "api"},
+					InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "api", Namespace: "prod"},
 				}})
 			},
 		},
@@ -244,90 +262,31 @@ func TestInspectScreensUseSharedShellPanel(t *testing.T) {
 			a.router.Push(test.route)
 			test.setup(a)
 			tt := ui.NewTester(a.view, 1280, 900)
-			if _, ok := tt.Find(test.panel); ok {
-				t.Fatal("details panel opened without a row selection")
+			if _, ok := tt.Find("Resource details"); ok {
+				t.Fatal("detail opened without a row selection")
 			}
 			if err := tt.Click(test.click); err != nil {
 				t.Fatal(err)
 			}
-			panel, ok := tt.Find(test.panel)
-			main, mainOK := tt.Find("Main content panel")
-			if !ok || !mainOK || panel.X-main.X-main.W != shellGap || panel.Y != main.Y || panel.H != main.H {
-				t.Fatalf("misaligned shared detail panel: main=%+v panel=%+v", main, panel)
+			drawer, ok := tt.Find("Resource details")
+			if !ok || !besideMain(t, tt, drawer) {
+				t.Fatalf("drawer %v is not beside the list: %v", drawer, tt.Texts())
 			}
-			if !tt.HasText(test.detail) {
-				t.Fatalf("missing detail %q in %v", test.detail, tt.Texts())
+			if !tt.HasText(test.title) || !tt.HasText(test.detail) {
+				t.Fatalf("missing %q or %q in %v", test.title, test.detail, tt.Texts())
 			}
-			for _, want := range []string{"Copy name", "Edit", "Remove", "Close details"} {
+			for _, want := range []string{"Copy name", "Edit", "Delete", "Close details"} {
+				if want == "Delete" && test.noRemove {
+					if _, ok := tt.Find(want); ok {
+						t.Fatalf("%s header offers Delete", test.name)
+					}
+					continue
+				}
 				if _, ok := tt.Find(want); !ok {
 					t.Fatalf("%s header missing %q", test.name, want)
 				}
 			}
 		})
-	}
-}
-
-func TestGenericResourcesUseSharedShellPanel(t *testing.T) {
-	a := New(cluster.NewSession())
-	a.row = -1
-	snap := listSnap{
-		columns: []string{"Namespace", "Name", "Phase"},
-		rows: []listRow{{
-			Cells:     []string{"prod", "api", "Running"},
-			Namespace: "prod",
-			Name:      "api",
-			Identity:  cluster.Identity{Kind: "Pod", Namespace: "prod", Name: "api"},
-		}},
-	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.detailPanel = nil
-		t := c.Theme()
-		ui.Row(c).Fill().Padding(shellGap).Gap(shellGap).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(editorCard(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
-				ui.Column(c).Grow(1).Padding(12, 16).Children(func() {
-					a.drawList(c, t, "pods", snap)
-				})
-			})
-			a.drawDetailPanel(c, t)
-		})
-	}, 1000, 700)
-	if err := tt.Click("api"); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := tt.Find("Pod details panel"); !ok {
-		t.Fatalf("generic resource did not open shared panel: %v", tt.Texts())
-	}
-	for _, want := range []string{"Pod: api", "Namespace", "prod", "Phase", "Running", "Logs", "Exec"} {
-		if !tt.HasText(want) {
-			t.Fatalf("generic detail missing %q in %v", want, tt.Texts())
-		}
-	}
-	for _, want := range []string{"Copy name", "Edit", "Remove", "Close details"} {
-		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("generic detail header missing %q", want)
-		}
-	}
-	if err := tt.Click("Copy name"); err != nil {
-		t.Fatal(err)
-	}
-	if got := tt.Clipboard(); got != "api" {
-		t.Fatalf("copy wrote %q", got)
-	}
-	if _, ok := tt.Find("Copied"); !ok {
-		t.Fatal("copy action did not show check feedback")
-	}
-	tt.Advance(2 * time.Second)
-	if _, ok := tt.Find("Copy name"); !ok {
-		t.Fatal("copy feedback did not reset")
-	}
-	if err := tt.Click("Remove"); err != nil {
-		t.Fatal(err)
-	}
-	a.mu.Lock()
-	confirm := a.confirm
-	a.mu.Unlock()
-	if confirm == nil || confirm.Action != "delete" || confirm.Name != "api" {
-		t.Fatalf("remove dispatched %#v", confirm)
 	}
 }
 
@@ -447,6 +406,9 @@ func TestMenuSearchFilters(t *testing.T) {
 
 func TestCatalogPage(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	// client-go pins the recommended kubeconfig path at init, so HOME alone
+	// does not isolate the catalog from the developer's own ~/.kube/config.
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
 	a := New(cluster.NewSession())
 	a.router.Push("/catalog")
 	tt := ui.NewTester(a.view, 1100, 720)

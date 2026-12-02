@@ -5,8 +5,12 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
+// shellDetailPanel is what an Argo screen offers the detail card: draw
+// paints the sections that scroll under its header.
 type shellDetailPanel struct {
 	title    string
 	label    string
@@ -17,7 +21,8 @@ type shellDetailPanel struct {
 }
 
 // The activity bar and sidebar share the left shell card. The editor is the
-// center card; selected resources add an aligned detail card on the right.
+// center card; a chosen object opens in a details drawer on the right
+// (resourceview.go), as in Lens, and Argo screens offer theirs the same way.
 const (
 	activityBarW   = 48
 	activitySlot   = 40
@@ -29,6 +34,61 @@ const (
 	shellGap       = 4
 	shellRadius    = 10
 )
+
+// Drawer layout. The drawer is resizable from its leading edge
+// (a.detailWidth, 300–960, a double click resets it) and never leaves the
+// editor less than minEditorW, so its width is known while the frame is
+// built and its sections lay out for the drawer's width, not the
+// window's, with no frame of lag from measuring the last one:
+//
+//   - narrow, < 420: a 112px key column, insets 12, an event's reason over
+//     its message. Below 420 a 140px key column leaves values too little.
+//   - 420 and up: a 140px key column, insets 16.
+//   - the header's actions are icons at every width (Lens's icon row), the
+//     label their tooltip; they wrap under the title when the row is full.
+//   - height: the header is pinned and only the page scrolls, so the
+//     actions and X stay in reach in a short window.
+const (
+	defaultDetailW = 560
+	minDetailW     = 300
+	maxDetailW     = 960
+	minEditorW     = 320
+	detailNarrowW  = 420
+	detailWideW    = 720
+)
+
+// detailPanelWidth is the detail card's width in this frame: the width the
+// user dragged to, or the default, within what the window leaves.
+func (a *App) detailPanelWidth(c *ui.Context) float32 {
+	w := a.detailWidth
+	if w == 0 {
+		w = defaultDetailW
+	}
+	w = min(max(w, minDetailW), maxDetailW)
+	window, _ := c.Size()
+	room := window - activityBarW - a.sideWidth() - minEditorW - 4*shellGap
+	if w > room {
+		w = max(room, 240)
+	}
+	return w
+}
+
+func detailDensity(width float32) kit.Density {
+	switch {
+	case width >= detailWideW:
+		return kit.DensityWide
+	case width >= detailNarrowW:
+		return kit.DensityMedium
+	default:
+		return kit.DensityNarrow
+	}
+}
+
+// panelDensity is the density the drawer's sections lay out for: the
+// drawer's width.
+func (a *App) panelDensity(c *ui.Context) kit.Density {
+	return detailDensity(a.detailPanelWidth(c))
+}
 
 func shellBackdrop(t *ui.Theme) ui.Color {
 	if t.Dark {
@@ -44,8 +104,8 @@ func editorCard(t *ui.Theme) ui.Color {
 	return t.Background
 }
 
-func rightPanel(c *ui.Context, t *ui.Theme, label string) ui.Element {
-	return ui.Column(c).Width(360).MaxWidthPercent(38).Shrink(0).FillHeight().
+func rightPanel(c *ui.Context, t *ui.Theme, label string, width float32) ui.Element {
+	return ui.Column(c).Width(width).Shrink(0).FillHeight().
 		Radius(shellRadius).Clip().Background(editorCard(t)).Border(1, t.Border).
 		Label(label)
 }
@@ -68,10 +128,12 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 		return
 	}
 	panel := a.detailPanel
-	rightPanel(c, t, panel.label).Children(func() {
+	width := a.detailPanelWidth(c)
+	density := detailDensity(width)
+	rightPanel(c, t, panel.label, width).Children(func() {
 		ui.Row(c).Height(sideTitleH).Shrink(0).Padding(0, 8, 0, 12).Gap(4).AlignItems(ui.Center).Background(tabInactive(t)).Label("Detail panel header").Children(func() {
 			ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, panel.title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, panel.title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0).Tooltip(panel.title)
 				copyKey := panel.label + "\x00" + panel.title + "\x00" + panel.copyText
 				copyLabel, copyIcon := "Copy name", "copy"
 				if a.detailCopiedKey == copyKey && c.Now().Before(a.detailCopiedUntil) {
@@ -98,12 +160,27 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 				a.detailPanelOpen = false
 			}
 		})
-		ui.Scroll(c).Grow(1).FillHeight().Children(func() {
-			ui.Column(c).Padding(16).Gap(16).Children(func() {
+		pad := kit.SectionPadding(density)
+		ui.Scroll(c).Grow(1).FillHeight().Label("Detail panel sections").Children(func() {
+			ui.Column(c).Padding(pad).Gap(pad).Children(func() {
 				panel.draw(c, t)
 			})
 		})
+		a.detailResize(c, width)
 	})
+}
+
+// detailResize is the detail card's leading edge. A drag keeps the width
+// for this window; a double click returns the default.
+func (a *App) detailResize(c *ui.Context, width float32) {
+	h := ui.Box(c.Key("detail-resize")).Absolute().Left(0).Top(0).Bottom(0).Width(6).Cursor(ui.CursorResizeColumn)
+	if dx, _, ok := h.Dragged(); ok {
+		a.detailWidth = min(max(width-dx, minDetailW), maxDetailW)
+		return
+	}
+	if h.DoubleClicked() {
+		a.detailWidth = 0
+	}
 }
 
 func panelHeaderButton(c *ui.Context, t *ui.Theme, label, icon string, danger bool) ui.Element {
@@ -216,7 +293,7 @@ func (a *App) drawSide(c *ui.Context, t *ui.Theme) {
 		ui.Scroll(c).Grow(1).FillHeight().Children(func() {
 			ui.Column(c).Padding(4, 8, 8, 8).Gap(2).Children(func() {
 				shown := 0
-				for _, section := range Sections() {
+				for _, section := range a.sections() {
 					items := menuItems(section, a.menuQuery)
 					if len(items) == 0 {
 						continue
@@ -224,7 +301,7 @@ func (a *App) drawSide(c *ui.Context, t *ui.Theme) {
 					shown++
 					ui.Text(c, strings.ToUpper(section.Title)).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Padding(8, 8, 2, 8)
 					for _, item := range items {
-						a.sideRow(c, t, item, item.ID == page)
+						a.sideRow(c, t, item, item.ID == page, a.sideMuted(item.ID))
 					}
 				}
 				if shown == 0 {
@@ -253,7 +330,7 @@ func menuItems(section Section, query string) []Item {
 	return items
 }
 
-func (a *App) sideRow(c *ui.Context, t *ui.Theme, item Item, selected bool) {
+func (a *App) sideRow(c *ui.Context, t *ui.Theme, item Item, selected, muted bool) {
 	row := ui.Row(c).Height(sideRowH).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center)
 	icon := t.TextMuted
 	if selected {
@@ -265,9 +342,10 @@ func (a *App) sideRow(c *ui.Context, t *ui.Theme, item Item, selected bool) {
 	row.Children(func() {
 		ui.Icon(c, IconFor(item.ID)).Size(16, 16).TextColor(icon).Shrink(0)
 		label := ui.Text(c, item.Label).FontSize(13).SingleLine().MinWidth(0).Grow(1)
-		if selected {
-			label.TextColor(t.Text)
-		} else {
+		switch {
+		case muted:
+			label.TextColor(t.TextMuted).Tooltip("You may not list these")
+		default:
 			label.TextColor(t.Text)
 		}
 	})

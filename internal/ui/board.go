@@ -11,16 +11,35 @@ type Column struct {
 	Align           ui.Align
 }
 
-// Selection reports the current table row and whether this frame changed it.
+// Selection reports the current table row and what the user did to it
+// this frame. Changed is a new choice. Submitted is the chosen row
+// activated without a new choice: a click on it again (ChosenCell), a
+// double click, or Enter (the table's Submitted).
 type Selection struct {
-	Index   int
-	Valid   bool
-	Changed bool
+	Index     int
+	Valid     bool
+	Changed   bool
+	Submitted bool
+}
+
+// ChosenCell builds a table cell with content. In the row already chosen
+// it also takes the click, which the table reports only when it changes
+// the choice, and reports it: a screen opens that row again. Other rows
+// are built bare, so a click on them still chooses them.
+func ChosenCell(c *ui.Context, chosen bool, content func()) bool {
+	if !chosen {
+		content()
+		return false
+	}
+	cell := ui.Box(c).FillWidth().MinWidth(0)
+	cell.Children(content)
+	return cell.Clicked()
 }
 
 // Board is a searchable resource list. Screens own row semantics and render
 // selected details in the shell panel. A nil Query hides the field. A nil
-// Filter, or no Filters, hides the switch.
+// Filter, or no Filters, hides the switch. Tools, when non-nil, draws extra
+// controls, as the namespace selector, at the start of the toolbar row.
 type Board struct {
 	Title   string
 	Count   string
@@ -36,11 +55,12 @@ type Board struct {
 	Rows    int
 	State   *ui.ListState
 	Cell    func(c *ui.Context, row, col int)
+	Tools   func()
 }
 
 // DrawBoard paints a board. It does not load, search, or sort the rows.
 func DrawBoard(c *ui.Context, t *ui.Theme, b Board) Selection {
-	changed := false
+	changed, submitted := false, false
 	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Gap(12).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Baseline).Children(func() {
 			ui.Text(c, b.Title).FontSize(22).Bold()
@@ -48,7 +68,7 @@ func DrawBoard(c *ui.Context, t *ui.Theme, b Board) Selection {
 				ui.Text(c, b.Count).TextColor(t.TextMuted)
 			}
 		})
-		if b.Query != nil || (len(b.Filters) > 0 && b.Filter != nil) {
+		if b.Query != nil || (len(b.Filters) > 0 && b.Filter != nil) || b.Tools != nil {
 			toolbar(c, b)
 		}
 		switch {
@@ -65,15 +85,18 @@ func DrawBoard(c *ui.Context, t *ui.Theme, b Board) Selection {
 			ui.Text(c, text).TextColor(t.TextMuted)
 		default:
 			note(c, t, b)
-			changed = boardBody(c, b)
+			changed, submitted = boardBody(c, b)
 		}
 	})
 	index := selectedRow(b)
-	return Selection{Index: index, Valid: index >= 0, Changed: changed}
+	return Selection{Index: index, Valid: index >= 0, Changed: changed, Submitted: submitted}
 }
 
 func toolbar(c *ui.Context, b Board) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		if b.Tools != nil {
+			b.Tools()
+		}
 		if b.Query != nil {
 			hint := b.Hint
 			if hint == "" {
@@ -96,12 +119,18 @@ func note(c *ui.Context, t *ui.Theme, b Board) {
 	}
 }
 
-func boardBody(c *ui.Context, b Board) bool {
-	return ui.Table(c, b.State, tableColumns(b.Columns), b.Rows, func(row, col int) {
-		if b.Cell != nil {
-			b.Cell(c, row, col)
+func boardBody(c *ui.Context, b Board) (changed, submitted bool) {
+	activated := false
+	table := ui.Table(c, b.State, tableColumns(b.Columns), b.Rows, func(row, col int) {
+		if b.Cell == nil {
+			return
 		}
-	}).Grow(1).MinWidth(0).FillHeight().Changed()
+		chosen := b.State != nil && b.State.Selected != nil && *b.State.Selected == row
+		if ChosenCell(c, chosen, func() { b.Cell(c, row, col) }) {
+			activated = true
+		}
+	}).Grow(1).MinWidth(0).FillHeight()
+	return table.Changed(), activated || table.Submitted()
 }
 
 func selectedRow(b Board) int {

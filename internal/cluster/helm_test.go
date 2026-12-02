@@ -36,6 +36,35 @@ func TestHelmDryRunDoesNotInstall(t *testing.T) {
 	}
 }
 
+func TestHelmUpgradeDryRunDoesNotWrite(t *testing.T) {
+	called := false
+	prev := helmMutate
+	helmMutate = func(HelmRequest) error {
+		called = true
+		return nil
+	}
+	t.Cleanup(func() { helmMutate = prev })
+
+	s := NewSession()
+	res, err := s.HelmUpgrade(context.Background(), HelmRequest{
+		Release:     "demo",
+		Namespace:   "ns",
+		Chart:       "testdata/charts/demo",
+		Values:      "note: upgraded\n",
+		ResetValues: false,
+		DryRun:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("dry-run invoked the mutating upgrade")
+	}
+	if res == nil || !strings.Contains(res.Manifest, "upgraded") {
+		t.Fatalf("manifest = %q", res)
+	}
+}
+
 func TestHelmGetterUsesSessionContext(t *testing.T) {
 	s := &Session{
 		name: "B",

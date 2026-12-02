@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"sort"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -48,22 +49,8 @@ func (a *App) drawNodes(c *ui.Context, t *ui.Theme) {
 	}
 	a.bindList(keys)
 	selection := nodes.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading)
-	if selection.Valid {
-		row := page.Rows[selection.Index]
-		resourceRow := listRow{Name: row.Name, Identity: row.Identity}
-		onEdit, onRemove := a.panelResourceActions(resourceRow)
-		a.offerDetailPanel(selection.Changed, true, shellDetailPanel{
-			title:    row.Detail.Title,
-			label:    "Node details panel",
-			copyText: row.Detail.Title,
-			onEdit:   onEdit,
-			onRemove: onRemove,
-			draw: func(c *ui.Context, t *ui.Theme) {
-				kit.DetailBody(c, t, row.Detail, nil)
-			},
-		})
-	} else {
-		a.offerDetailPanel(selection.Changed, false, shellDetailPanel{})
+	if selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(page.Rows[selection.Index].Identity)
 	}
 	a.finishInspect(keys)
 }
@@ -81,29 +68,15 @@ func (a *App) drawNamespaces(c *ui.Context, t *ui.Theme) {
 	}
 	a.bindList(keys)
 	selection := namespaces.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading)
-	if selection.Valid {
-		row := page.Rows[selection.Index]
-		resourceRow := listRow{Name: row.Name, Identity: row.Identity}
-		onEdit, onRemove := a.panelResourceActions(resourceRow)
-		a.offerDetailPanel(selection.Changed, true, shellDetailPanel{
-			title:    row.Detail.Title,
-			label:    "Namespace details panel",
-			copyText: row.Detail.Title,
-			onEdit:   onEdit,
-			onRemove: onRemove,
-			draw: func(c *ui.Context, t *ui.Theme) {
-				kit.DetailBody(c, t, row.Detail, nil)
-			},
-		})
-	} else {
-		a.offerDetailPanel(selection.Changed, false, shellDetailPanel{})
+	if selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(page.Rows[selection.Index].Identity)
 	}
 	a.finishInspect(keys)
 }
 
 func (a *App) drawEvents(c *ui.Context, t *ui.Theme) {
 	a.mu.Lock()
-	items := eventSlice(a.events)
+	items := a.filterEventsLocked(eventSlice(a.events))
 	loading := a.errText == "" && !a.kindReady("Event") && len(items) == 0
 	a.mu.Unlock()
 	a.prepareInspect("events")
@@ -113,23 +86,9 @@ func (a *App) drawEvents(c *ui.Context, t *ui.Theme) {
 		keys[i] = row.Key
 	}
 	a.bindList(keys)
-	selection := events.Draw(c, t, page, &a.listQuery, &a.listState, loading)
-	if selection.Valid {
-		row := page.Rows[selection.Index]
-		resourceRow := listRow{Namespace: row.Namespace, Name: row.Identity.Name, Identity: row.Identity}
-		onEdit, onRemove := a.panelResourceActions(resourceRow)
-		a.offerDetailPanel(selection.Changed, true, shellDetailPanel{
-			title:    row.Detail.Title,
-			label:    "Event details panel",
-			copyText: row.Detail.Title,
-			onEdit:   onEdit,
-			onRemove: onRemove,
-			draw: func(c *ui.Context, t *ui.Theme) {
-				kit.DetailBody(c, t, row.Detail, nil)
-			},
-		})
-	} else {
-		a.offerDetailPanel(selection.Changed, false, shellDetailPanel{})
+	selection := events.Draw(c, t, page, a.namespaceSelector(c, t), &a.listQuery, &a.listState, loading)
+	if selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(page.Rows[selection.Index].Identity)
 	}
 	a.finishInspect(keys)
 }
@@ -224,5 +183,23 @@ func nodeSamples(usage cluster.Usage) map[string]nodes.Sample {
 	for _, item := range usage.Nodes {
 		out[item.Name] = nodes.Sample{CPUMilli: item.CPUMilli, MemoryBytes: item.MemoryBytes}
 	}
+	return out
+}
+
+// podsOnNode lists the watched pods scheduled on node, by namespace and name.
+func podsOnNode(pods map[string]*corev1.Pod, node string) []nodes.PodOnNode {
+	var out []nodes.PodOnNode
+	for _, pod := range pods {
+		if pod == nil || pod.Spec.NodeName != node {
+			continue
+		}
+		out = append(out, nodes.PodOnNode{Namespace: pod.Namespace, Name: pod.Name, Phase: string(pod.Status.Phase), Ready: readyCount(pod)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out
 }

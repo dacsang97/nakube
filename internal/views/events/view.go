@@ -17,8 +17,9 @@ const (
 	colAge
 )
 
-// Draw paints the event list. It does not load it.
-func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, state *ui.ListState, loading bool) kit.Selection {
+// Draw paints the event list. It does not load it. tools, when non-nil,
+// draws extra toolbar controls, as the namespace selector.
+func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, state *ui.ListState, loading bool) kit.Selection {
 	empty := "None"
 	if page.Total > 0 && len(page.Rows) == 0 {
 		empty = "No matches"
@@ -29,6 +30,7 @@ func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, state *ui.ListSt
 		Empty:   empty,
 		Loading: loading,
 		Query:   query,
+		Tools:   tools,
 		Hint:    "Search events",
 		Columns: columns(),
 		Rows:    len(page.Rows),

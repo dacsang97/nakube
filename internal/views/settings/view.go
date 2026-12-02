@@ -3,6 +3,8 @@ package settings
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/dacsang97/nakube/internal/views/helm"
 )
 
 // Index is the segmented position of a theme source.
@@ -30,7 +32,9 @@ func FromIndex(index int) mygo.ThemeSource {
 }
 
 // Draw is the settings screen. index is updated by the segmented control.
-func Draw(c *ui.Context, t *ui.Theme, index *int, current mygo.ThemeSource) {
+// repos is the Helm repository section; its callbacks run on the UI thread
+// and must not block.
+func Draw(c *ui.Context, t *ui.Theme, index *int, current mygo.ThemeSource, repos helm.Repos) {
 	ui.Scroll(c).Grow(1).FillHeight().Children(func() {
 		ui.Column(c).MaxWidth(520).Gap(16).Children(func() {
 			ui.Text(c, "Settings").FontSize(22).Bold()
@@ -47,6 +51,9 @@ func Draw(c *ui.Context, t *ui.Theme, index *int, current mygo.ThemeSource) {
 					preview(c, t, "Light", ui.LightTheme(), current == mygo.ThemeLight)
 					preview(c, t, "Dark", ui.DarkTheme(), current == mygo.ThemeDark)
 				})
+			})
+			ui.Column(c).Padding(16).Gap(10).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
+				helm.DrawRepos(c, t, repos)
 			})
 		})
 	})

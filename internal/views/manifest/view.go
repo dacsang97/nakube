@@ -19,22 +19,64 @@ type Page struct {
 	OnCancel  func()
 	OnConfirm func()
 	Pending   bool
+	// Masked means the text shows hidden Secret values. Dry-run and Confirm
+	// are disabled until the shell reveals them.
+	Masked bool
+	// Applying is true while a confirmed apply runs; Confirm is disabled.
+	Applying bool
+	// Warnings are drawn above the editor in the warning colour.
+	Warnings []string
+	// Templates, when set, shows a picker for a new resource; Template is
+	// the chosen one and OnTemplate switches the editor to another.
+	Templates  []string
+	Template   string
+	OnTemplate func(name string)
 }
+
+// MaskedNotice is shown while Masked is true.
+const MaskedNotice = "Values are hidden. Reveal values before you edit or apply."
+
+// ApplyingNotice is shown while Applying is true.
+const ApplyingNotice = "Applying…"
 
 // Draw paints the editor or the dry-run diff.
 func Draw(c *ui.Context, t *ui.Theme, page Page) {
+	title := "YAML"
+	if len(page.Templates) > 0 {
+		title = "New resource"
+	}
 	ui.Row(c).Gap(8).Children(func() {
 		if ui.Button(c, "Back").Clicked() && page.OnBack != nil {
 			page.OnBack()
 		}
-		ui.Text(c, "YAML").FontSize(22).Bold()
-		if ui.Button(c, "Dry-run").Clicked() && page.OnDryRun != nil {
+		ui.Text(c, title).FontSize(22).Bold()
+		if ui.Button(c, "Dry-run").Disabled(page.Masked).Clicked() && !page.Masked && page.OnDryRun != nil {
 			page.OnDryRun()
 		}
-		if page.Kind == "Secret" && ui.Button(c, "Reveal").Clicked() && page.OnReveal != nil {
+		if page.Kind == "Secret" && page.OnReveal != nil && ui.Button(c, "Reveal").Clicked() {
 			page.OnReveal()
 		}
 	})
+	if len(page.Templates) > 0 {
+		ui.Row(c).Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "Template").FontSize(12).TextColor(t.TextMuted)
+			for _, name := range page.Templates {
+				b := ui.Button(c, name).Shrink(0).FontSize(12)
+				if name == page.Template {
+					b.Background(t.Accent).TextColor(t.AccentText)
+				}
+				if b.Clicked() && page.OnTemplate != nil {
+					page.OnTemplate(name)
+				}
+			}
+		})
+	}
+	if page.Masked {
+		ui.Text(c, MaskedNotice).TextColor(t.Warning)
+	}
+	for _, w := range page.Warnings {
+		ui.Text(c, w).TextColor(t.Warning)
+	}
 	if page.Err != "" {
 		ui.Text(c, page.Err).TextColor(t.Danger)
 	}
@@ -51,12 +93,16 @@ func Draw(c *ui.Context, t *ui.Theme, page Page) {
 	}
 	if page.Diff != nil {
 		editor.DiffView(c, page.Diff).Fill()
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, "Cancel").Clicked() && page.OnCancel != nil {
+		blocked := page.Masked || page.Applying
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c, "Cancel").Disabled(page.Applying).Clicked() && !page.Applying && page.OnCancel != nil {
 				page.OnCancel()
 			}
-			if ui.Button(c, "Confirm").Clicked() && page.OnConfirm != nil {
+			if ui.Button(c, "Confirm").Disabled(blocked).Clicked() && !blocked && page.OnConfirm != nil {
 				page.OnConfirm()
+			}
+			if page.Applying {
+				ui.Text(c, ApplyingNotice).TextColor(t.TextMuted)
 			}
 		})
 		return

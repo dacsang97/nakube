@@ -91,6 +91,10 @@ func TestAddFolderReadsConfigFile(t *testing.T) {
 
 func TestContextInfoHidesCredentials(t *testing.T) {
 	dir := t.TempDir()
+	// client-go pins the recommended kubeconfig path at init, so point the
+	// dynamic KUBECONFIG search at a missing file to keep out the
+	// developer's own ~/.kube/config.
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
 	body := `
 apiVersion: v1
 kind: Config

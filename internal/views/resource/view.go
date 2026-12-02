@@ -1,6 +1,8 @@
 package resource
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	kit "github.com/dacsang97/nakube/internal/ui"
@@ -23,16 +25,82 @@ type List struct {
 	Columns  []string
 	Rows     []Row
 	Selected *int
-	ScaleTo  *string
-	Local    *string
-	Remote   *string
-	Revision *string
 	OnAction func(index int, action string)
+	// Query, when non-nil, shows a search box that filters Rows by any cell
+	// (and name) text, case-insensitively; while filtering, Selected is a
+	// position among the visible rows and Draw reports the matching index into
+	// Rows. OnRefresh, when non-nil, shows a
+	// Refresh button in the header.
+	Query     *string
+	OnRefresh func()
+	// OnCreate, when non-nil, shows a "+ Create" button beside Refresh.
+	OnCreate func()
+	// Tools, when non-nil, draws extra controls, as the namespace selector,
+	// in the header row after the title.
+	Tools func()
+	// Allow, when non-nil, hides body actions it returns false for (an RBAC
+	// denial). Nil shows every action.
+	Allow func(action string) bool
+	// Icons resolves an icon name from ActionIcon. Nil, or a nil icon,
+	// draws that action's label instead.
+	Icons func(name string) *ui.SVG
+}
+
+// Filter returns the indexes into list.Rows whose name or any cell contains
+// query, ignoring case. A blank query keeps every row.
+func Filter(rows []Row, query string) []int {
+	query = strings.ToLower(strings.TrimSpace(query))
+	out := make([]int, 0, len(rows))
+	for i, row := range rows {
+		if query == "" || rowMatches(row, query) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func rowMatches(row Row, query string) bool {
+	if strings.Contains(strings.ToLower(row.Name), query) {
+		return true
+	}
+	for _, cell := range row.Cells {
+		if strings.Contains(strings.ToLower(cell), query) {
+			return true
+		}
+	}
+	return false
 }
 
 // Draw paints the list. It does not load it.
 func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
-	ui.Text(c, list.Title).FontSize(22).Bold()
+	if list.Query == nil && list.OnRefresh == nil && list.OnCreate == nil && list.Tools == nil {
+		ui.Text(c, list.Title).FontSize(22).Bold()
+	} else {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, list.Title).FontSize(22).Bold().Shrink(0)
+			if list.Tools != nil {
+				list.Tools()
+			}
+			if list.Query != nil {
+				ui.SearchField(c, list.Query).Grow(1).MinWidth(160).Label("Search")
+			}
+			if list.OnRefresh != nil && ui.Button(c, "Refresh").Shrink(0).Clicked() {
+				list.OnRefresh()
+			}
+			if list.OnCreate != nil && ui.Button(c, "+ Create").Shrink(0).Clicked() {
+				list.OnCreate()
+			}
+		})
+	}
+	// shown maps table rows to list.Rows; nil means every row, in order.
+	var shown []int
+	if list.Query != nil && strings.TrimSpace(*list.Query) != "" {
+		shown = Filter(list.Rows, *list.Query)
+		if len(shown) == 0 && len(list.Rows) > 0 && list.Err == "" && list.Notice == "" {
+			ui.Text(c, "No matches").TextColor(t.TextMuted)
+			return kit.Selection{Index: -1}
+		}
+	}
 	switch {
 	case list.Err != "":
 		ui.Text(c, list.Err).TextColor(t.Danger)
@@ -50,46 +118,83 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 	if len(list.Rows) == 0 || list.Selected == nil {
 		return kit.Selection{Index: -1}
 	}
-	table := ui.Table(c, &ui.ListState{Selected: list.Selected}, columns(list.Columns), len(list.Rows), func(i, col int) {
-		ui.Text(c, list.Rows[i].Cells[col])
-	}).Fill()
+	count := len(list.Rows)
+	if shown != nil {
+		count = len(shown)
+	}
+	var table ui.Element
+	activated := false
+	// MinWidth(0) lets this box shrink below the columns' total, so the
+	// table scrolls sideways (header with it) instead of widening the page.
+	ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Fill().Children(func() {
+		table = ui.Table(c, &ui.ListState{Selected: list.Selected}, columns(list.Columns), count, func(row, col int) {
+			i := row
+			if shown != nil {
+				i = shown[row]
+			}
+			if kit.ChosenCell(c, row == *list.Selected, func() { ui.Text(c, list.Rows[i].Cells[col]) }) {
+				activated = true
+			}
+		}).Fill()
+	})
 	index := *list.Selected
-	return kit.Selection{Index: index, Valid: index >= 0 && index < len(list.Rows), Changed: table.Changed()}
+	valid := index >= 0 && index < count
+	if shown != nil && valid {
+		// Selected is a position in the filtered table; report the row it is.
+		index = shown[index]
+	}
+	return kit.Selection{Index: index, Valid: valid, Changed: table.Changed(), Submitted: activated || table.Submitted()}
 }
 
-// Detail paints one generic resource's panel body.
-func Detail(c *ui.Context, t *ui.Theme, list List, index int) {
+// ActionBar paints every allowed action of the row's kind as one wrapping
+// row of icon buttons for the details drawer's header, as Lens's top-right
+// icons: the body actions, then Edit (the "yaml" action) and the remove
+// action. The label is each icon's tooltip; destructive ones are red. It
+// draws nothing when no action is allowed.
+func ActionBar(c *ui.Context, t *ui.Theme, list List, index int) {
 	if index < 0 || index >= len(list.Rows) {
 		return
 	}
-	row := list.Rows[index]
-	facts := make([]kit.Fact, 0, len(list.Columns))
-	for i, label := range list.Columns {
-		if i < len(row.Cells) {
-			facts = append(facts, kit.Fact{Label: label, Value: row.Cells[i]})
+	kind := list.Rows[index].Kind
+	edit, remove := HeaderActions(kind)
+	names := Allowed(BodyActions(kind), list.Allow)
+	for _, action := range []string{edit, remove} {
+		if action != "" && (list.Allow == nil || list.Allow(action)) {
+			names = append(names, action)
 		}
 	}
-	kit.Facts(c, t, facts)
-	inputs(c, row.Kind, list)
-	actionButtons(c, t, BodyActions(row.Kind), func(action string) {
-		if list.OnAction != nil {
-			list.OnAction(index, action)
+	if len(names) == 0 {
+		return
+	}
+	kit.ActionGrid(c).Label("Actions").Children(func() {
+		for _, action := range names {
+			var icon *ui.SVG
+			if list.Icons != nil {
+				icon = list.Icons(ActionIcon(action))
+			}
+			label := actionLabel(action)
+			if action == edit {
+				label = "Edit"
+			}
+			if kit.ActionButton(c, t, icon, label, Destructive(action), false).Clicked() && list.OnAction != nil {
+				list.OnAction(index, action)
+			}
 		}
 	})
 }
 
-func inputs(c *ui.Context, kind string, list List) {
-	switch kind {
-	case "Deployment", "StatefulSet", "ReplicaSet":
-		ui.TextInput(c, list.ScaleTo).Label("Replicas").Width(80)
-	case "Pod", "Service":
-		ui.Row(c).Gap(8).Children(func() {
-			ui.TextInput(c, list.Local).Label("Local").Width(80)
-			ui.TextInput(c, list.Remote).Label("Remote").Width(80)
-		})
-	case "Application", "Release":
-		ui.TextInput(c, list.Revision).Label("Revision").Width(80)
+// Allowed keeps the actions allow accepts; a nil allow keeps all.
+func Allowed(names []string, allow func(string) bool) []string {
+	if allow == nil {
+		return names
 	}
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if allow(name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // HeaderActions returns the action IDs promoted to the shared detail header.
@@ -118,21 +223,23 @@ func BodyActions(kind string) []string {
 	return body
 }
 
-// Buttons paints the actions for a kind. The caller owns the selected row.
-func Buttons(c *ui.Context, t *ui.Theme, kind string, on func(string)) {
-	actionButtons(c, t, Actions(kind), on)
+// Buttons paints the actions for a kind as icon buttons, labeled when d is
+// wide. The caller owns the selected row.
+func Buttons(c *ui.Context, t *ui.Theme, kind string, icons func(string) *ui.SVG, d kit.Density, on func(string)) {
+	actionButtons(c, t, Actions(kind), icons, d, on)
 }
 
-func actionButtons(c *ui.Context, t *ui.Theme, names []string, on func(string)) {
+func actionButtons(c *ui.Context, t *ui.Theme, names []string, icons func(string) *ui.SVG, d kit.Density, on func(string)) {
 	if len(names) == 0 {
 		return
 	}
-	ui.Row(c).Gap(6).Shrink(0).Wrap().Children(func() {
+	kit.ActionGrid(c).Children(func() {
 		for _, action := range names {
-			b := ui.Button(c, actionLabel(action)).Shrink(0)
-			if (action == "delete" || action == "uninstall") && t != nil {
-				b.TextColor(t.Danger)
+			var icon *ui.SVG
+			if icons != nil {
+				icon = icons(ActionIcon(action))
 			}
+			b := kit.ActionButton(c, t, icon, actionLabel(action), Destructive(action), d == kit.DensityWide)
 			if b.Clicked() && on != nil {
 				on(action)
 			}
@@ -140,71 +247,146 @@ func actionButtons(c *ui.Context, t *ui.Theme, names []string, on func(string)) 
 	})
 }
 
+var actionIcons = map[string]string{
+	"logs":         "scroll-text",
+	"exec":         "terminal",
+	"yaml":         "pencil",
+	"describe":     "file-text",
+	"forward":      "arrow-left-right",
+	"delete":       "trash-2",
+	"force-delete": "octagon-x",
+	"scale":        "scale",
+	"restart":      "rotate-cw",
+	"sync":         "refresh-cw",
+	"upgrade":      "circle-arrow-up",
+	"rollback":     "history",
+	"uninstall":    "package-x",
+	"stop":         "square",
+	"cordon":       "ban",
+	"uncordon":     "circle-check",
+	"drain":        "log-out",
+	"evict":        "door-open",
+	"trigger":      "zap",
+	"suspend":      "pause",
+	"resume":       "play",
+}
+
+// ActionIcon is the icon name an action's button shows, "" for an unknown
+// id.
+func ActionIcon(action string) string {
+	return actionIcons[action]
+}
+
+// Destructive marks actions drawn in the danger colour.
+func Destructive(action string) bool {
+	switch action {
+	case "delete", "force-delete", "uninstall", "drain", "evict":
+		return true
+	default:
+		return false
+	}
+}
+
+// Actions lists the action ids for a kind. Every Kubernetes kind can be
+// described; Helm releases and port-forwards are not API objects.
 func Actions(kind string) []string {
 	switch kind {
 	case "Pod":
-		return []string{"logs", "exec", "yaml", "forward", "delete"}
+		return []string{"logs", "exec", "yaml", "describe", "forward", "evict", "force-delete", "delete"}
 	case "Deployment", "StatefulSet", "ReplicaSet":
-		return []string{"yaml", "scale", "restart", "delete"}
+		return []string{"yaml", "describe", "logs", "scale", "restart", "delete"}
 	case "DaemonSet":
-		return []string{"yaml", "restart", "delete"}
+		return []string{"yaml", "describe", "logs", "restart", "delete"}
+	case "Job":
+		return []string{"yaml", "describe", "logs", "delete"}
+	case "CronJob":
+		return []string{"logs", "trigger", "suspend", "resume", "yaml", "describe", "delete"}
+	case "Node":
+		return []string{"yaml", "describe", "cordon", "uncordon", "drain"}
 	case "Service":
-		return []string{"yaml", "forward", "delete"}
+		return []string{"yaml", "describe", "forward", "delete"}
 	case "Application":
-		return []string{"sync", "rollback", "yaml", "delete"}
+		return []string{"sync", "rollback", "yaml", "describe", "delete"}
 	case "Release":
-		return []string{"rollback", "uninstall"}
+		// Rollback lives in the Helm history panel.
+		return []string{"upgrade", "uninstall"}
 	case "Forward":
 		return []string{"stop"}
 	case "":
 		return nil
 	default:
-		return []string{"yaml", "delete"}
+		return []string{"yaml", "describe", "delete"}
 	}
+}
+
+var actionLabels = map[string]string{
+	"logs":         "Logs",
+	"exec":         "Exec",
+	"yaml":         "YAML",
+	"describe":     "Describe",
+	"forward":      "Forward",
+	"delete":       "Delete",
+	"force-delete": "Force delete",
+	"scale":        "Scale",
+	"restart":      "Restart",
+	"sync":         "Sync",
+	"upgrade":      "Upgrade",
+	"rollback":     "Rollback",
+	"uninstall":    "Uninstall",
+	"stop":         "Stop",
+	"cordon":       "Cordon",
+	"uncordon":     "Uncordon",
+	"drain":        "Drain",
+	"evict":        "Evict",
+	"trigger":      "Trigger now",
+	"suspend":      "Suspend",
+	"resume":       "Resume",
+}
+
+// Label is an action's button text; ok is false for an unknown id.
+func Label(action string) (string, bool) {
+	label, ok := actionLabels[action]
+	return label, ok
 }
 
 func actionLabel(action string) string {
-	switch action {
-	case "logs":
-		return "Logs"
-	case "exec":
-		return "Exec"
-	case "yaml":
-		return "YAML"
-	case "forward":
-		return "Forward"
-	case "delete":
-		return "Delete"
-	case "scale":
-		return "Scale"
-	case "restart":
-		return "Restart"
-	case "sync":
-		return "Sync"
-	case "rollback":
-		return "Rollback"
-	case "uninstall":
-		return "Uninstall"
-	case "stop":
-		return "Stop"
-	default:
-		return action
+	if label, ok := Label(action); ok {
+		return label
 	}
+	return action
 }
 
+// columns sizes the table. Columns with a known short value have a fixed
+// width; Name and the last column share the room left, so the common case
+// fits without scrolling. Their MinWidth keeps header text whole: when even
+// the minimums do not fit, the table scrolls sideways instead.
 func columns(titles []string) []ui.TableColumn {
 	out := make([]ui.TableColumn, len(titles))
 	for i, title := range titles {
-		width := float32(140)
-		switch title {
-		case "Name", "Message", "Chart":
-			width = 220
-		case "Age", "Phase", "Sync", "Health", "Ready", "Local", "Remote", "Revision":
-			width = 90
+		width := columnWidth(title)
+		col := ui.TableColumn{Title: title, Width: width}
+		if title == "Name" || i == len(titles)-1 {
+			col.Width, col.MinWidth = 0, width
 		}
-		out[i] = ui.TableColumn{Title: title, Width: width}
+		out[i] = col
 	}
 	return out
+}
+
+func columnWidth(title string) float32 {
+	switch title {
+	case "Name":
+		return 180
+	case "Message", "Chart":
+		return 220
+	case "Namespace":
+		return 130
+	case "Age", "Ready", "CPU":
+		return 70
+	case "Status", "Restarts", "Memory", "Phase", "Sync", "Health", "Local", "Remote", "Revision":
+		return 90
+	}
+	return 120
 }
 
 func tableSkeleton(c *ui.Context, t *ui.Theme, titles []string) {

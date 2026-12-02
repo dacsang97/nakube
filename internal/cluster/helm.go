@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
-	"helm.sh/helm/v3/pkg/repo"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
@@ -59,8 +59,21 @@ func (s *Session) HelmUpgrade(ctx context.Context, req HelmRequest) (*HelmDryRun
 	return s.helmApply(ctx, req, true)
 }
 
+// helmApply installs or upgrades. An upgrade with an empty Chart reuses the
+// chart of the deployed release, which needs an open context even for a
+// dry run; a Version without a Chart is refused, because a release does not
+// record which repository its chart came from.
 func (s *Session) helmApply(ctx context.Context, req HelmRequest, upgrade bool) (*HelmDryRunResult, error) {
-	ch, err := loadChart(req.Chart)
+	var ch *chart.Chart
+	var err error
+	if upgrade && strings.TrimSpace(req.Chart) == "" {
+		if strings.TrimSpace(req.Version) != "" {
+			return nil, errors.New("a chart version needs a chart reference")
+		}
+		ch, err = s.deployedChart(req.Namespace, req.Release)
+	} else {
+		ch, err = loadChart(req.Chart, req.Version)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +148,12 @@ func helmTimeout(req HelmRequest) time.Duration {
 }
 
 func (s *Session) helmConfig(namespace string) (*action.Configuration, error) {
+	s.mu.Lock()
+	override := s.helmConfigFor
+	s.mu.Unlock()
+	if override != nil {
+		return override(namespace)
+	}
 	getter, err := s.HelmGetter(namespace)
 	if err != nil {
 		return nil, err
@@ -206,15 +225,29 @@ func (g *sessionGetter) ToRawKubeConfigLoader() clientcmd.ClientConfig {
 	return clientcmd.NewDefaultClientConfig(raw, &clientcmd.ConfigOverrides{})
 }
 
-func loadChart(ref string) (*chart.Chart, error) {
+// loadChart resolves a chart reference: a local directory or archive (with
+// a testdata/charts fallback for tests), else a repository reference such as
+// "repo/chart" or an https://…tgz URL, downloaded into the Helm repository
+// cache. version pins a repository chart. OCI references are refused.
+func loadChart(ref, version string) (*chart.Chart, error) {
+	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return nil, errors.New("chart is required")
+	}
+	if strings.HasPrefix(ref, "oci://") {
+		return nil, errors.New("OCI charts are not supported yet")
 	}
 	path := ref
 	if _, err := os.Stat(path); err != nil {
 		alt := filepath.Join("testdata", "charts", ref)
 		if _, err2 := os.Stat(alt); err2 == nil {
 			path = alt
+		} else {
+			located, err := (&action.ChartPathOptions{Version: version}).LocateChart(ref, helmSettings())
+			if err != nil {
+				return nil, fmt.Errorf("locate chart: %w", err)
+			}
+			path = located
 		}
 	}
 	ch, err := loader.Load(path)
@@ -269,6 +302,31 @@ func renderLocal(ch *chart.Chart, req HelmRequest, vals map[string]any) (string,
 		return "", err
 	}
 	return rel.Manifest, nil
+}
+
+// HelmValues returns a release's user-supplied values as YAML. A release
+// installed without values returns an empty string. It does not install or
+// upgrade.
+func (s *Session) HelmValues(ctx context.Context, namespace, name string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	cfg, err := s.helmConfig(namespace)
+	if err != nil {
+		return "", err
+	}
+	vals, err := action.NewGetValues(cfg).Run(name)
+	if err != nil {
+		return "", fmt.Errorf("read values: %w", err)
+	}
+	if len(vals) == 0 {
+		return "", nil
+	}
+	body, err := yaml.Marshal(vals)
+	if err != nil {
+		return "", errors.New("values could not be read")
+	}
+	return string(body), nil
 }
 
 // HelmRollback rolls a release back. It confirms in the UI before this call.
@@ -345,84 +403,4 @@ func (s *Session) HelmList(ctx context.Context) ([]HelmRelease, error) {
 		out = append(out, item)
 	}
 	return out, nil
-}
-
-// HelmRepoAdd adds a chart repository. It does not install a chart.
-func HelmRepoAdd(name, url, file string) error {
-	f := repo.NewFile()
-	if _, err := os.Stat(file); err == nil {
-		loaded, err := repo.LoadFile(file)
-		if err != nil {
-			return err
-		}
-		f = loaded
-	}
-	if f.Has(name) {
-		return fmt.Errorf("repository %q already exists", name)
-	}
-	entry := &repo.Entry{Name: name, URL: url}
-	f.Add(entry)
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return err
-	}
-	return f.WriteFile(file, 0o644)
-}
-
-// HelmRepoRemove removes a repository entry. It does not delete releases.
-func HelmRepoRemove(name, file string) error {
-	f, err := repo.LoadFile(file)
-	if err != nil {
-		return err
-	}
-	if !f.Remove(name) {
-		return fmt.Errorf("repository %q not found", name)
-	}
-	return f.WriteFile(file, 0o644)
-}
-
-// HelmSearch finds charts in a loaded index. It does not install.
-func HelmSearch(indexYAML, term string) ([]string, error) {
-	idx, err := repo.LoadIndexFile(indexYAML) // may not exist; tests pass a path
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for name := range idx.Entries {
-		if term == "" || containsFold(name, term) {
-			names = append(names, name)
-		}
-	}
-	return names, nil
-}
-
-func containsFold(s, sub string) bool {
-	return len(sub) == 0 || len(s) >= len(sub) && (s == sub || len(sub) > 0 && containsLower(s, sub))
-}
-
-func containsLower(s, sub string) bool {
-	return len(s) >= len(sub) && (s == sub || indexFold(s, sub) >= 0)
-}
-
-func indexFold(s, sub string) int {
-	ls, lsub := []rune(s), []rune(sub)
-	for i := 0; i+len(lsub) <= len(ls); i++ {
-		ok := true
-		for j := range lsub {
-			a, b := ls[i+j], lsub[j]
-			if a >= 'A' && a <= 'Z' {
-				a += 'a' - 'A'
-			}
-			if b >= 'A' && b <= 'Z' {
-				b += 'a' - 'A'
-			}
-			if a != b {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return i
-		}
-	}
-	return -1
 }

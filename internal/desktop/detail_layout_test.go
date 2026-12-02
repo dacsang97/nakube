@@ -1,0 +1,487 @@
+package desktop
+
+import (
+	"context"
+	"image"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+
+	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
+)
+
+const longContainer = "istio-proxy-sidecar-with-a-very-long-container-name-v2"
+
+// podActionLabels are a Pod's header actions, in order.
+var podActionLabels = []string{"Logs", "Exec", "Describe", "Forward", "Evict", "Force delete", "Edit", "Delete"}
+
+// stubServices replaces the drawer's Services read for one test.
+func stubServices(t *testing.T, services []serviceRef) {
+	t.Helper()
+	prev := listServices
+	listServices = func(context.Context, *cluster.Session, string) ([]serviceRef, error) { return services, nil }
+	t.Cleanup(func() { listServices = prev })
+}
+
+// podDetailApp is the whole window on the Pods screen with pod web-abc-1
+// clicked: it is owned by ReplicaSet web-abc, owned in turn by Deployment
+// web, and the Service web selects it. width, when not 0, is the drawer's.
+func podDetailApp(t *testing.T, width float32, w, h int) (*App, *ui.Tester) {
+	t.Helper()
+	stubServices(t, []serviceRef{
+		{Name: "web", Selector: map[string]string{"app": "web"}},
+		{Name: "other", Selector: map[string]string{"app": "other"}},
+	})
+	a := isolatedApp(t)
+	a.current = "dev"
+	a.detailWidth = width
+	isController := true
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "web", UID: "d1"}}
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "prod", Name: "web-abc", UID: "r1",
+		OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "web", UID: "d1", Controller: &isController}},
+	}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: "web-abc-1", UID: "p1",
+			Labels:          map[string]string{"app": "web", "tier": "front"},
+			Annotations:     map[string]string{"kubectl.kubernetes.io/restartedAt": "2026-12-01T16:02:57+07:00"},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-abc", UID: "r1", Controller: &isController}},
+		},
+		Spec: corev1.PodSpec{
+			NodeName: "node-1",
+			Containers: []corev1.Container{
+				{
+					Name: "app", Image: "nginx:1",
+					Env:          []corev1.EnvVar{{Name: "MODE", Value: "prod"}},
+					Ports:        []corev1.ContainerPort{{Name: "http", ContainerPort: 8080, Protocol: corev1.ProtocolTCP}},
+					VolumeMounts: []corev1.VolumeMount{{Name: "kube-api-access", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true}},
+				},
+				{Name: longContainer, Image: "istio/proxyv2"},
+			},
+			Tolerations: []corev1.Toleration{{Key: "a", Operator: corev1.TolerationOpExists, TolerationSeconds: ptr.To(int64(30))}, {Key: "b"}, {Key: "c"}, {Key: "d"}},
+		},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			QOSClass:   corev1.PodQOSBurstable,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}, {Type: corev1.PodScheduled, Status: corev1.ConditionTrue}},
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "app", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+				{Name: longContainer, Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+			},
+		},
+	}
+	a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Deployment", Object: dep})
+	a.onWatch(cluster.WatchEvent{Type: "add", Kind: "ReplicaSet", Object: rs})
+	a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Pod", Object: pod})
+	a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Pod", Object: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "db-0"}}})
+	a.events["prod/e1"] = event("prod", "e1", "Pod", "prod", "web-abc-1", "p1", time.Now())
+	a.usage = cluster.Usage{Available: true, Pods: []cluster.PodUsage{{
+		Namespace: "prod", Name: "web-abc-1", CPUMilli: 9, MemoryBytes: 50 << 20,
+		Containers: []cluster.ContainerUsage{{Name: "app", CPUMilli: 6, MemoryBytes: 30 << 20}, {Name: longContainer, CPUMilli: 3, MemoryBytes: 20 << 20}},
+	}}}
+	a.router.Push("/pods")
+	tt := ui.NewTester(a.view, w, h)
+	if err := tt.Click("web-abc-1"); err != nil {
+		t.Fatal(err)
+	}
+	return a, tt
+}
+
+func mustFind(t *testing.T, tt *ui.Tester, s string) ui.Rect {
+	t.Helper()
+	r, ok := tt.Find(s)
+	if !ok {
+		t.Fatalf("no %q in %v", s, tt.Texts())
+	}
+	return r
+}
+
+func navIDs(a *App) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, len(a.nav))
+	for i, id := range a.nav {
+		out[i] = navTitle(id)
+	}
+	return out
+}
+
+// drawerTexts are the texts the drawer's page shows, in order.
+func drawerTexts(t *testing.T, tt *ui.Tester) []string {
+	t.Helper()
+	texts := tt.Texts()
+	i := slices.Index(texts, "Detail content")
+	if i < 0 {
+		t.Fatalf("no drawer page in %v", texts)
+	}
+	return texts[i:]
+}
+
+func TestDetailWidthPicksDensity(t *testing.T) {
+	for _, tc := range []struct {
+		w    float32
+		want kit.Density
+	}{{300, kit.DensityNarrow}, {419, kit.DensityNarrow}, {420, kit.DensityMedium}, {719, kit.DensityMedium}, {720, kit.DensityWide}} {
+		if got := detailDensity(tc.w); got != tc.want {
+			t.Errorf("detailDensity(%v) = %v, want %v", tc.w, got, tc.want)
+		}
+	}
+}
+
+func TestRowClickOpensDrawerBesideList(t *testing.T) {
+	a, tt := podDetailApp(t, 0, 1568, 882)
+	mustFind(t, tt, "+ Create") // the list's header is still drawn
+	mustFind(t, tt, "db-0")     // and its rows
+	main, drawer := mustFind(t, tt, "Main content panel"), mustFind(t, tt, "Resource details")
+	if drawer.X < main.X+main.W || drawer.Y != main.Y || drawer.W != defaultDetailW {
+		t.Fatalf("drawer %v is not a %v card right of the list %v", drawer, defaultDetailW, main)
+	}
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
+		t.Fatalf("history = %v", got)
+	}
+	// The tab keeps the screen's name; only the drawer names the pod.
+	if countText(tt, "Pod: web-abc-1") != 1 || !tt.HasText("Pods") {
+		t.Fatalf("tab title changed: %v", tt.Texts())
+	}
+	for _, absent := range []string{"Back", "Detail tabs", "Overview tab", "YAML tab"} {
+		if _, ok := tt.Find(absent); ok {
+			t.Fatalf("drawer shows %q", absent)
+		}
+	}
+	mustFind(t, tt, "Close details")
+}
+
+func TestCloseXKeepsSelectionAndRowReopens(t *testing.T) {
+	a, tt := podDetailApp(t, 0, 1568, 882)
+	if err := tt.Click("Close details"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tt.Find("Resource details"); ok {
+		t.Fatal("X left the drawer open")
+	}
+	mustFind(t, tt, "+ Create")
+	a.mu.Lock()
+	row, ok := a.selectedRowLocked("pods")
+	a.mu.Unlock()
+	if !ok || row.Name != "web-abc-1" {
+		t.Fatalf("selection after close = %+v, %v", row, ok)
+	}
+	// A plain click on the row still chosen opens it again.
+	if err := tt.Click("web-abc-1"); err != nil {
+		t.Fatal(err)
+	}
+	mustFind(t, tt, "Resource details")
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
+		t.Fatalf("click on the chosen row: history = %v", got)
+	}
+	// Escape closes it; Enter on the focused list opens it again.
+	tt.Key(0, ui.KeyEscape)
+	if _, ok := tt.Find("Resource details"); ok {
+		t.Fatal("Escape left the drawer open")
+	}
+	tt.Key(0, ui.KeyEnter)
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
+		t.Fatalf("Enter on the chosen row: history = %v", got)
+	}
+}
+
+func TestRelationLinkMovesDrawerAndBackReturns(t *testing.T) {
+	a, tt := podDetailApp(t, 0, 1568, 882)
+	// The Services read lands off the UI thread.
+	for range 200 {
+		a.mu.Lock()
+		set := a.services[a.servicesKeyLocked("prod")]
+		done := set != nil && set.done
+		a.mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tt.Frame()
+	page := drawerTexts(t, tt)
+	for _, want := range []string{"Related", "ReplicaSet web-abc", "Deployment web", "web"} {
+		if !slices.Contains(page, want) {
+			t.Fatalf("Related missing %q: %v", want, page)
+		}
+	}
+	if slices.Contains(page, "other") {
+		t.Fatal("a Service that does not select the pod is related")
+	}
+	// Controlled By's link, near the top of the page, opens the owner.
+	if err := tt.Click("web-abc"); err != nil {
+		t.Fatal(err)
+	}
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1", "ReplicaSet: web-abc"}) {
+		t.Fatalf("history = %v", got)
+	}
+	mustFind(t, tt, "+ Create") // the list stays
+	if !tt.HasText("ReplicaSet: web-abc") {
+		t.Fatalf("drawer did not move to the owner: %v", tt.Texts())
+	}
+	if err := tt.Click("Back"); err != nil {
+		t.Fatal(err)
+	}
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
+		t.Fatalf("Back: history = %v", got)
+	}
+	if _, ok := tt.Find("Back"); ok {
+		t.Fatal("the first object offers Back")
+	}
+	if err := tt.Click("web-abc"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
+		t.Fatalf("Escape: history = %v", got)
+	}
+}
+
+func TestPodPageSectionsInLensOrder(t *testing.T) {
+	_, tt := podDetailApp(t, 0, 1568, 4000)
+	page := drawerTexts(t, tt)
+	last := -1
+	for _, heading := range []string{"Metrics", "Properties", "Containers", "Conditions", "Tolerations", "Events", "Related"} {
+		i := slices.Index(page[last+1:], heading)
+		if i < 0 {
+			t.Fatalf("section %q missing or out of order after %d: %v", heading, last, page)
+		}
+		last += 1 + i
+	}
+	// Properties in Lens's order.
+	last = -1
+	for _, key := range []string{"Created", "Name", "Namespace", "Labels", "Annotations", "Controlled By", "Service Account", "Status", "Node", "Pod IP", "QoS Class", "Restarts"} {
+		i := slices.Index(page[last+1:], key)
+		if i < 0 {
+			t.Fatalf("property %q missing or out of order: %v", key, page)
+		}
+		last += 1 + i
+	}
+}
+
+func TestPropertiesLinksChipsAndDisclosures(t *testing.T) {
+	a, tt := podDetailApp(t, 0, 1568, 4000)
+	page := drawerTexts(t, tt)
+	for _, want := range []string{"2 Labels", "1 Annotations", "Running", "Code nginx:1", "http: 8080/TCP", "1 Environmental Variables", "Code /var/run/secrets/kubernetes.io/serviceaccount", "from kube-api-access (ro)", "CPU 6m", "Memory 30.0 Mi"} {
+		if !slices.Contains(page, want) {
+			t.Fatalf("drawer missing %q: %v", want, page)
+		}
+	}
+	if slices.Contains(page, "Code app=web") {
+		t.Fatal("labels show before the disclosure opens")
+	}
+	if err := tt.Click("Toggle Labels"); err != nil {
+		t.Fatal(err)
+	}
+	if page := drawerTexts(t, tt); !slices.Contains(page, "Code app=web") || !slices.Contains(page, "Code tier=front") {
+		t.Fatalf("open Labels: %v", page)
+	}
+	if err := tt.Click("Toggle Labels"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(drawerTexts(t, tt), "Code app=web") {
+		t.Fatal("Labels did not close")
+	}
+	if err := tt.Click("Toggle Environment"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(drawerTexts(t, tt), "Code MODE=prod") {
+		t.Fatal("Environment did not open")
+	}
+	mustFind(t, tt, "Forward app")
+	// The Namespace value is a link to the namespace: click it where the
+	// value column starts.
+	row := mustFind(t, tt, "Namespace row")
+	tt.ClickAt(row.X+kit.FactKeyWidth(kit.DensityMedium)+8+6, row.Y+row.H/2)
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1", "Namespace: prod"}) {
+		t.Fatalf("namespace link: history = %v", got)
+	}
+}
+
+func TestDrawerLaysOutForItsOwnWidth(t *testing.T) {
+	for _, tc := range []struct {
+		width float32
+		key   float32
+	}{{300, 112}, {560, 140}} {
+		_, tt := podDetailApp(t, tc.width, 1568, 882)
+		drawer := mustFind(t, tt, "Resource details")
+		if drawer.W != tc.width {
+			t.Fatalf("drawer is %v wide, want %v", drawer.W, tc.width)
+		}
+		created := mustFind(t, tt, "Created")
+		if created.W != tc.key {
+			t.Fatalf("at %v the key column is %v, want %v", tc.width, created.W, tc.key)
+		}
+	}
+}
+
+func TestDrawerHeaderIconsWithTooltips(t *testing.T) {
+	_, tt := podDetailApp(t, 300, 1280, 900)
+	drawer := mustFind(t, tt, "Resource details")
+	for _, label := range podActionLabels {
+		r := mustFind(t, tt, label)
+		if r.W != kit.IconCell || r.H != kit.IconCell {
+			t.Fatalf("%q is %v×%v, want an icon-only %d cell", label, r.W, r.H, kit.IconCell)
+		}
+		if r.X < drawer.X || r.X+r.W > drawer.X+drawer.W {
+			t.Fatalf("%q at %v spills out of the 300px drawer %v", label, r, drawer)
+		}
+	}
+	for _, label := range podActionLabels {
+		tt.Move(2, 2)
+		tt.Advance(time.Second)
+		before := countText(tt, label)
+		r := mustFind(t, tt, label)
+		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.Advance(700 * time.Millisecond)
+		if got := countText(tt, label); got != before+1 {
+			t.Fatalf("hovering %q shows %d texts, want its tooltip (%d): %v", label, got, before+1, tt.Texts())
+		}
+	}
+}
+
+func TestNarrowDrawerKeepsLongContainerName(t *testing.T) {
+	_, tt := podDetailApp(t, 300, 1280, 3000)
+	drawer := mustFind(t, tt, "Resource details")
+	long := mustFind(t, tt, longContainer)
+	short := mustFind(t, tt, "app")
+	if long.X+long.W > drawer.X+drawer.W {
+		t.Fatalf("container name %v runs past the drawer %v", long, drawer)
+	}
+	if long.H < 1.5*short.H {
+		t.Fatalf("long container name is one line (%v vs %v): cut, not wrapped", long.H, short.H)
+	}
+	for _, text := range drawerTexts(t, tt) {
+		if strings.HasSuffix(text, "…") && text != "Forward…" {
+			t.Fatalf("drawer shows a cut text %q", text)
+		}
+	}
+}
+
+func TestShortDrawerScrollsUnderPinnedHeader(t *testing.T) {
+	_, tt := podDetailApp(t, 0, 1280, 420)
+	header := mustFind(t, tt, "Detail header")
+	evict := mustFind(t, tt, "Evict")
+	heading := mustFind(t, tt, "Properties")
+	content := mustFind(t, tt, "Detail content")
+	tt.Scroll(content.X+content.W/2, content.Y+content.H/2, 0, 200)
+	if got := mustFind(t, tt, "Detail header"); got != header {
+		t.Fatalf("header moved from %v to %v", header, got)
+	}
+	if got := mustFind(t, tt, "Evict"); got != evict {
+		t.Fatalf("Evict moved from %v to %v", evict, got)
+	}
+	if got := mustFind(t, tt, "Properties"); got.Y >= heading.Y {
+		t.Fatalf("page did not scroll: Properties at %v, was %v", got.Y, heading.Y)
+	}
+}
+
+func TestDestructiveActionsAreTinted(t *testing.T) {
+	_, tt := podDetailApp(t, 0, 1568, 882)
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 1568
+	for _, tc := range []struct {
+		label string
+		red   bool
+	}{{"Evict", true}, {"Force delete", true}, {"Delete", true}, {"Logs", false}, {"Describe", false}, {"Edit", false}} {
+		r := mustFind(t, tt, tc.label)
+		if got := reddish(img, r, scale) > 0; got != tc.red {
+			t.Errorf("%q tinted red = %v, want %v", tc.label, got, tc.red)
+		}
+	}
+}
+
+func TestPodMetricsChartOrLatestReading(t *testing.T) {
+	a, tt := podDetailApp(t, 0, 1568, 3000)
+	if !slices.Contains(drawerTexts(t, tt), "CPU 9m · Memory 50.0 Mi") {
+		t.Fatalf("no latest reading before history: %v", drawerTexts(t, tt))
+	}
+	a.noteUsage(a.usage, nil)
+	a.noteUsage(a.usage, nil)
+	tt.Frame()
+	for _, want := range []string{"Metrics range", "CPU chart", "Memory chart"} {
+		mustFind(t, tt, want)
+	}
+}
+
+func TestEventDetailLinksItsObject(t *testing.T) {
+	a := isolatedApp(t)
+	a.current = "dev"
+	a.events["prod/e"] = event("prod", "e", "Pod", "prod", "api", "", time.Now())
+	a.pods["prod/api"] = &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "api"}}
+	a.router.Push("/events")
+	tt := ui.NewTester(a.view, 1568, 882)
+	if err := tt.Click("Pod/api"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Pod api"); err != nil {
+		t.Fatal(err)
+	}
+	if got := navIDs(a); !slices.Equal(got, []string{"Event: e", "Pod: api"}) {
+		t.Fatalf("history = %v", got)
+	}
+}
+
+func TestBoardAndWorkloadRowsReopenAfterClose(t *testing.T) {
+	replicas := int32(1)
+	for _, tc := range []struct {
+		route, click, title string
+		setup               func(*App)
+	}{
+		{"/nodes", "cp", "Node: cp", func(a *App) {
+			a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Node", Object: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "cp"}}})
+		}},
+		{"/workloads", "web", "Deployment: web", func(a *App) {
+			a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Deployment", Object: &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "web"},
+				Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
+			}})
+		}},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			a := isolatedApp(t)
+			a.current = "dev"
+			tc.setup(a)
+			a.router.Push(tc.route)
+			tt := ui.NewTester(a.view, 1568, 882)
+			for i := range 2 {
+				if err := tt.Click(tc.click); err != nil {
+					t.Fatal(err)
+				}
+				if got := navIDs(a); !slices.Equal(got, []string{tc.title}) {
+					t.Fatalf("click %d: history = %v", i+1, got)
+				}
+				if err := tt.Click("Close details"); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := tt.Find("Resource details"); ok {
+					t.Fatalf("click %d: X left the drawer open", i+1)
+				}
+			}
+		})
+	}
+}
+
+// reddish counts the pixels in r, in DIPs, that read as the danger colour:
+// red well above green and blue.
+func reddish(img *image.RGBA, r ui.Rect, scale float32) int {
+	n := 0
+	for y := int(r.Y * scale); y < int((r.Y+r.H)*scale); y++ {
+		for x := int(r.X * scale); x < int((r.X+r.W)*scale); x++ {
+			p := img.RGBAAt(x, y)
+			if int(p.R) > int(p.G)+60 && int(p.R) > int(p.B)+60 {
+				n++
+			}
+		}
+	}
+	return n
+}

@@ -294,19 +294,35 @@ func activityColor(t *ui.Theme, category string) ui.Color {
 	}
 }
 
+// pickTable draws a single-choice table of text cells and reports the
+// choice: a new one (Changed), or the chosen row activated again by a
+// click, a double click or Enter (Submitted).
+func pickTable(c *ui.Context, index *int, cols []ui.TableColumn, n int, text func(i, col int) string) kit.Selection {
+	activated := false
+	table := ui.Table(c, &ui.ListState{Selected: index}, cols, n, func(i, col int) {
+		if kit.ChosenCell(c, i == *index, func() { ui.Text(c, text(i, col)) }) {
+			activated = true
+		}
+	})
+	return kit.Selection{Index: *index, Valid: *index >= 0, Changed: table.Changed(), Submitted: activated || table.Submitted()}
+}
+
+// pick draws a page's table at its selection and keeps the choice there.
+func pick(c *ui.Context, page Page, n int, cols []ui.TableColumn, text func(i, col int) string) kit.Selection {
+	index := selectedIndex(page.Selected, n)
+	sel := pickTable(c, &index, cols, n, text)
+	if page.Selected != nil {
+		*page.Selected = index
+	}
+	return sel
+}
+
 func applicationList(c *ui.Context, page Page) kit.Selection {
 	if len(page.Apps) == 0 {
 		ui.Text(c, "No applications")
 		return kit.Selection{Index: -1}
 	}
-	index := selectedIndex(page.Selected, len(page.Apps))
-	table := ui.Table(c, &ui.ListState{Selected: &index}, appColumns(), len(page.Apps), func(i, col int) {
-		ui.Text(c, appCell(page.Apps[i], col))
-	})
-	if page.Selected != nil {
-		*page.Selected = index
-	}
-	return kit.Selection{Index: index, Valid: index >= 0, Changed: table.Changed()}
+	return pick(c, page, len(page.Apps), appColumns(), func(i, col int) string { return appCell(page.Apps[i], col) })
 }
 
 func setList(c *ui.Context, page Page) kit.Selection {
@@ -314,21 +330,15 @@ func setList(c *ui.Context, page Page) kit.Selection {
 		ui.Text(c, "No application sets")
 		return kit.Selection{Index: -1}
 	}
-	index := selectedIndex(page.Selected, len(page.Sets))
-	table := ui.Table(c, &ui.ListState{Selected: &index}, []ui.TableColumn{
+	return pick(c, page, len(page.Sets), []ui.TableColumn{
 		{Title: "Namespace", Width: 140},
 		{Title: "Name", Width: 180},
 		{Title: "Generators", Width: 180},
 		{Title: "Project", Width: 140},
-	}, len(page.Sets), func(i, col int) {
+	}, func(i, col int) string {
 		item := page.Sets[i]
-		cells := []string{item.Namespace, item.Name, item.Generators, item.Project}
-		ui.Text(c, cells[col])
+		return []string{item.Namespace, item.Name, item.Generators, item.Project}[col]
 	})
-	if page.Selected != nil {
-		*page.Selected = index
-	}
-	return kit.Selection{Index: index, Valid: index >= 0, Changed: table.Changed()}
 }
 
 func projectList(c *ui.Context, page Page) kit.Selection {
@@ -336,21 +346,15 @@ func projectList(c *ui.Context, page Page) kit.Selection {
 		ui.Text(c, "No projects")
 		return kit.Selection{Index: -1}
 	}
-	index := selectedIndex(page.Selected, len(page.Projects))
-	table := ui.Table(c, &ui.ListState{Selected: &index}, []ui.TableColumn{
+	return pick(c, page, len(page.Projects), []ui.TableColumn{
 		{Title: "Namespace", Width: 140},
 		{Title: "Name", Width: 180},
 		{Title: "Description", Width: 220},
 		{Title: "Source repos", Width: 110},
-	}, len(page.Projects), func(i, col int) {
+	}, func(i, col int) string {
 		item := page.Projects[i]
-		cells := []string{item.Namespace, item.Name, item.Description, itoa(len(item.SourceRepos))}
-		ui.Text(c, cells[col])
+		return []string{item.Namespace, item.Name, item.Description, itoa(len(item.SourceRepos))}[col]
 	})
-	if page.Selected != nil {
-		*page.Selected = index
-	}
-	return kit.Selection{Index: index, Valid: index >= 0, Changed: table.Changed()}
 }
 
 func repoList(c *ui.Context, page Page) kit.Selection {
@@ -358,21 +362,15 @@ func repoList(c *ui.Context, page Page) kit.Selection {
 		ui.Text(c, "No repositories")
 		return kit.Selection{Index: -1}
 	}
-	index := selectedIndex(page.Selected, len(page.Repos))
-	table := ui.Table(c, &ui.ListState{Selected: &index}, []ui.TableColumn{
+	return pick(c, page, len(page.Repos), []ui.TableColumn{
 		{Title: "Name", Width: 160},
 		{Title: "Type", Width: 90},
 		{Title: "URL", Width: 280},
 		{Title: "Project", Width: 140},
-	}, len(page.Repos), func(i, col int) {
+	}, func(i, col int) string {
 		item := page.Repos[i]
-		cells := []string{item.Name, item.Type, item.URL, item.Project}
-		ui.Text(c, cells[col])
+		return []string{item.Name, item.Type, item.URL, item.Project}[col]
 	})
-	if page.Selected != nil {
-		*page.Selected = index
-	}
-	return kit.Selection{Index: index, Valid: index >= 0, Changed: table.Changed()}
 }
 
 func clusterList(c *ui.Context, page Page) kit.Selection {
@@ -380,19 +378,13 @@ func clusterList(c *ui.Context, page Page) kit.Selection {
 		ui.Text(c, "No cluster secrets. The in-cluster destination has none.")
 		return kit.Selection{Index: -1}
 	}
-	index := selectedIndex(page.Selected, len(page.Clusters))
-	table := ui.Table(c, &ui.ListState{Selected: &index}, []ui.TableColumn{
+	return pick(c, page, len(page.Clusters), []ui.TableColumn{
 		{Title: "Name", Width: 180},
 		{Title: "Server", Width: 320},
-	}, len(page.Clusters), func(i, col int) {
+	}, func(i, col int) string {
 		item := page.Clusters[i]
-		cells := []string{item.Name, item.Server}
-		ui.Text(c, cells[col])
+		return []string{item.Name, item.Server}[col]
 	})
-	if page.Selected != nil {
-		*page.Selected = index
-	}
-	return kit.Selection{Index: index, Valid: index >= 0, Changed: table.Changed()}
 }
 
 func DetailTitle(page Page, index int) string {

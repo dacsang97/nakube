@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/http"
 
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
 )
@@ -106,4 +108,76 @@ func ReadyPodForService(slices []discoveryv1.EndpointSlice, service string) (str
 		}
 	}
 	return "", fmt.Errorf("no ready pod for service %s", service)
+}
+
+// ServiceForwardTarget picks one ready pod behind service and maps the
+// service port to that pod's container port, resolving named and numeric
+// targetPorts. It only reads; it does not start a forward.
+func (s *Session) ServiceForwardTarget(ctx context.Context, namespace, service string, port int32) (string, uint16, error) {
+	cs, err := s.clientset()
+	if err != nil {
+		return "", 0, err
+	}
+	svc, err := cs.CoreV1().Services(namespace).Get(ctx, service, metav1.GetOptions{})
+	if err != nil {
+		return "", 0, err
+	}
+	podName, err := s.ReadyPod(ctx, namespace, service)
+	if err != nil {
+		return "", 0, err
+	}
+	pod, err := cs.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return "", 0, err
+	}
+	target, err := ResolveTargetPort(svc, pod, port)
+	if err != nil {
+		return "", 0, err
+	}
+	return podName, target, nil
+}
+
+// ResolveTargetPort maps a service port to the pod's container port. An
+// unset targetPort means the service port itself. A named targetPort must
+// match a container port name in pod.
+func ResolveTargetPort(svc *corev1.Service, pod *corev1.Pod, port int32) (uint16, error) {
+	if svc == nil || pod == nil {
+		return 0, fmt.Errorf("service and pod are required")
+	}
+	var sp *corev1.ServicePort
+	for i := range svc.Spec.Ports {
+		if svc.Spec.Ports[i].Port == port {
+			sp = &svc.Spec.Ports[i]
+			break
+		}
+	}
+	if sp == nil {
+		return 0, fmt.Errorf("service %s has no port %d", svc.Name, port)
+	}
+	target := sp.Port
+	switch {
+	case sp.TargetPort.Type == intstr.String:
+		name := sp.TargetPort.StrVal
+		found := false
+		for _, c := range pod.Spec.Containers {
+			for _, cp := range c.Ports {
+				if cp.Name == name {
+					target, found = cp.ContainerPort, true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return 0, fmt.Errorf("pod %s has no container port named %q", pod.Name, name)
+		}
+	case sp.TargetPort.IntVal != 0:
+		target = sp.TargetPort.IntVal
+	}
+	if target < 1 || target > 65535 {
+		return 0, fmt.Errorf("target port %d is out of range", target)
+	}
+	return uint16(target), nil
 }

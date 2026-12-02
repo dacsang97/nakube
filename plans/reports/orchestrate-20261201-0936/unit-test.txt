@@ -1,0 +1,22 @@
+== go vet ./...
+== go test ./...
+?   	github.com/dacsang97/nakube/cmd/nakube	[no test files]
+ok  	github.com/dacsang97/nakube/internal/cluster	1.297s
+ok  	github.com/dacsang97/nakube/internal/desktop	4.358s
+ok  	github.com/dacsang97/nakube/internal/mcp	4.975s
+ok  	github.com/dacsang97/nakube/internal/remote	2.373s
+ok  	github.com/dacsang97/nakube/internal/ui	1.725s
+ok  	github.com/dacsang97/nakube/internal/views/argo	5.426s
+?   	github.com/dacsang97/nakube/internal/views/catalog	[no test files]
+ok  	github.com/dacsang97/nakube/internal/views/events	3.221s
+ok  	github.com/dacsang97/nakube/internal/views/helm	5.491s
+ok  	github.com/dacsang97/nakube/internal/views/logs	4.948s
+ok  	github.com/dacsang97/nakube/internal/views/manifest	4.987s
+ok  	github.com/dacsang97/nakube/internal/views/namespaces	5.167s
+ok  	github.com/dacsang97/nakube/internal/views/nodes	5.115s
+ok  	github.com/dacsang97/nakube/internal/views/overview	4.793s
+ok  	github.com/dacsang97/nakube/internal/views/resource	4.567s
+?   	github.com/dacsang97/nakube/internal/views/settings	[no test files]
+?   	github.com/dacsang97/nakube/internal/views/term	[no test files]
+ok  	github.com/dacsang97/nakube/internal/views/workloads	4.609s
+SUMMARY: PASS (ok=15, FAIL=0)
