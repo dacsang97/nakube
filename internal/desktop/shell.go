@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
 
 	kit "github.com/dacsang97/nakube/internal/ui"
 )
@@ -135,9 +136,9 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 			ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, panel.title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0).Tooltip(panel.title)
 				copyKey := panel.label + "\x00" + panel.title + "\x00" + panel.copyText
-				copyLabel, copyIcon := "Copy name", "copy"
+				copyLabel, copyIcon := "Copy name", lucide.Copy
 				if a.detailCopiedKey == copyKey && c.Now().Before(a.detailCopiedUntil) {
-					copyLabel, copyIcon = "Copied", "check"
+					copyLabel, copyIcon = "Copied", lucide.Check
 				}
 				copyButton := panelHeaderButton(c, t, copyLabel, copyIcon, false)
 				if copyButton.Clicked() {
@@ -147,13 +148,13 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 					c.After(2 * time.Second)
 				}
 			})
-			if panel.onEdit != nil && panelHeaderButton(c, t, "Edit", "pencil", false).Clicked() {
+			if panel.onEdit != nil && panelHeaderButton(c, t, "Edit", lucide.Pencil, false).Clicked() {
 				panel.onEdit()
 			}
-			if panel.onRemove != nil && panelHeaderButton(c, t, "Remove", "trash-2", true).Clicked() {
+			if panel.onRemove != nil && panelHeaderButton(c, t, "Remove", lucide.Trash, true).Clicked() {
 				panel.onRemove()
 			}
-			if panelHeaderButton(c, t, "Close details", "x", false).Clicked() {
+			if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
 				a.row = -1
 				a.listKey = ""
 				a.detailPanel = nil
@@ -195,7 +196,7 @@ func panelHeaderButton(c *ui.Context, t *ui.Theme, label, icon string, danger bo
 		button.TextColor(t.TextMuted)
 	}
 	button.Children(func() {
-		ui.Icon(c, IconNamed(icon)).Size(14, 14)
+		ui.Icon(c, kit.Icon(icon)).Size(14, 14)
 	})
 	return button
 }
@@ -222,13 +223,13 @@ func (a *App) drawActivityBar(c *ui.Context, t *ui.Theme, current string) {
 				for _, name := range a.catalogPins {
 					a.pinButton(c, t, name, name == current)
 				}
-				a.activityButton(c, t, "plus", "Catalog", page == "catalog", func() {
+				a.activityButton(c, t, lucide.Plus, "Catalog", page == "catalog", func() {
 					a.togglePage("/catalog")
 				})
 			})
 		})
 		ui.Column(c).Shrink(0).Padding(4, 0, 8, 0).AlignItems(ui.Center).Children(func() {
-			a.activityButton(c, t, "settings", "Settings", page == "settings", func() {
+			a.activityButton(c, t, lucide.Settings, "Settings", page == "settings", func() {
 				a.togglePage("/settings")
 			})
 		})
@@ -251,7 +252,7 @@ func (a *App) activityButton(c *ui.Context, t *ui.Theme, icon, tip string, activ
 			btn.Background(t.SurfaceHover)
 		}
 		btn.Children(func() {
-			ui.Icon(c, IconNamed(icon)).Size(20, 20)
+			ui.Icon(c, kit.Icon(icon)).Size(20, 20)
 		})
 		if btn.Clicked() {
 			fn()

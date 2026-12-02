@@ -40,7 +40,7 @@ func TestHeaderActionsAreSeparatedFromBodyActions(t *testing.T) {
 	if edit != "yaml" || remove != "delete" {
 		t.Fatalf("pod header actions = %q, %q", edit, remove)
 	}
-	if got := BodyActions("Pod"); !slices.Equal(got, []string{"logs", "exec", "describe", "forward", "evict", "force-delete"}) {
+	if got := BodyActions("Pod"); !slices.Equal(got, []string{"logs", "exec", "forward", "evict"}) {
 		t.Fatalf("pod body actions = %v", got)
 	}
 	edit, remove = HeaderActions("Release")
@@ -168,5 +168,17 @@ func TestPodsColumnsFitAt1100WithoutScrolling(t *testing.T) {
 	tt.Scroll(300, 100, 2000, 0)
 	if ns, _ := tt.Find("Namespace"); ns.X >= 16 || ns.W == 0 {
 		t.Fatalf("table scrolled although it fits: %v", ns)
+	}
+}
+
+func TestEveryActionHasALucideIcon(t *testing.T) {
+	for action := range actionIcons {
+		icon := kit.Icon(ActionIcon(action))
+		if icon == nil {
+			t.Fatalf("action %q has no Lucide icon %q", action, ActionIcon(action))
+		}
+		if w, h := icon.Size(); w != 24 || h != 24 {
+			t.Fatalf("action %q icon is %v×%v, want Lucide's 24×24", action, w, h)
+		}
 	}
 }

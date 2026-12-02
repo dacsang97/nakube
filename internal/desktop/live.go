@@ -133,11 +133,14 @@ func actionCheck(row listRow, action string) (cluster.AccessCheck, bool) {
 	}
 	check := cluster.AccessCheck{GVR: id.GVR, Namespace: id.Namespace}
 	switch action {
-	case "delete", "force-delete":
+	case "delete":
 		check.Verb = "delete"
 	case "scale":
 		check.Verb, check.Subresource = "update", "scale"
 	case "restart", "cordon", "uncordon", "suspend", "resume":
+		check.Verb = "patch"
+	case "edit":
+		// Saving the YAML editor; the pencil itself always opens it, read-only when denied.
 		check.Verb = "patch"
 	case "drain":
 		check.Verb = "patch"

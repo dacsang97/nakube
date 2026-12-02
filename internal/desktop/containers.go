@@ -61,10 +61,10 @@ func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod 
 			ui.Box(c).Size(8, 8).Radius(2).Shrink(0).Background(containerDot(t, ready, state))
 			ui.Text(c, spec.Name).FontWeight(600).Grow(1).MinWidth(96).Tooltip(spec.Image)
 			ui.Row(c).Gap(4).Shrink(0).Children(func() {
-				if kit.ActionButton(c, t, IconNamed(views.ActionIcon("logs")), "Logs", false, false).Clicked() {
+				if kit.ActionButton(c, t, kit.Icon(views.ActionIcon("logs")), "Logs", false, false).Clicked() {
 					a.openLogs(pod.Namespace, pod.Name, spec.Name)
 				}
-				if kit.ActionButton(c, t, IconNamed(views.ActionIcon("exec")), "Shell", false, false).Clicked() {
+				if kit.ActionButton(c, t, kit.Icon(views.ActionIcon("exec")), "Shell", false, false).Clicked() {
 					a.openExec(pod.Namespace, pod.Name, spec.Name)
 				}
 			})

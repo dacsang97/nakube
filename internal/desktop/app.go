@@ -39,8 +39,6 @@ type Confirm struct {
 	Targets      []syncTarget
 	// Drain carries the options a node drain dialog captured.
 	Drain cluster.DrainOptions
-	// Delete carries propagation, grace, and force for a delete dialog.
-	Delete cluster.DeleteOptions
 }
 
 // syncTarget is one Application captured for a fleet sync or refresh.
@@ -88,6 +86,9 @@ type App struct {
 	overviewRange  string
 
 	confirm *Confirm
+	// closePrompt is the tab whose YAML editor asks Save / Discard /
+	// Cancel before it closes, "" when none does.
+	closePrompt string
 
 	mode         string
 	row          int
@@ -210,7 +211,6 @@ type App struct {
 	nsFilter map[string]bool
 	nsOpen   bool
 	nsQuery  string
-	describe *describeScreen
 	// nav is the tab's drawer history: empty closes the drawer, the last
 	// entry is the object it shows.
 	nav []cluster.Identity
@@ -610,8 +610,6 @@ func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, 
 			a.drawExec(c, t)
 		case "yaml":
 			a.drawYAML(c, t)
-		case "describe":
-			a.drawDescribe(c, t)
 		}
 		a.confirmDialog(c, t, confirm)
 		return

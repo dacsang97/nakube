@@ -263,7 +263,7 @@ func TestChooseTemplateUsesSelectionAndWarnsOnDiscard(t *testing.T) {
 	if !strings.Contains(screen.State.Buffer.String(), "namespace: web") || screen.Notice != "" || screen.Template != "ConfigMap" {
 		t.Fatalf("template body = %q notice=%q", screen.State.Buffer.String(), screen.Notice)
 	}
-	screen.State = newYAMLState("edited by hand\n")
+	screen.State.Buffer.Set("edited by hand\n")
 	a.chooseTemplate("Service")
 	if screen.Notice != discardedNotice {
 		t.Fatalf("notice = %q", screen.Notice)

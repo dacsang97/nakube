@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 	"github.com/dacsang97/nakube/internal/views/argo"
 	"github.com/dacsang97/nakube/internal/views/overview"
 )
@@ -456,7 +458,7 @@ func TestSidebarIcons(t *testing.T) {
 	if len(seen) < 20 {
 		t.Fatalf("only %d distinct icons", len(seen))
 	}
-	if IconNamed("plus") == nil {
+	if kit.Icon(lucide.Plus) == nil {
 		t.Fatal("the rail has no plus icon")
 	}
 }

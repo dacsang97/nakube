@@ -4,6 +4,9 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
+
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
 const (
@@ -94,11 +97,15 @@ func (a *App) activate(id string) {
 	if id == "" {
 		return
 	}
+	// Nothing in front means the tab that was is closed: its state must not
+	// be stashed into id, and id's own state must be loaded, even though
+	// ensureTabs puts the strip's selection, often id, in front.
+	closed := a.active == ""
 	a.ensureTabs()
 	if a.tabs.tab(id) == nil {
 		return
 	}
-	if a.active == id {
+	if a.active == id && !closed {
 		a.tabs.Select(id)
 		if d := a.tabs.Detail(id); d != nil {
 			a.mu.Lock()
@@ -115,7 +122,9 @@ func (a *App) activate(id string) {
 		a.syncRouter(screen)
 		return
 	}
-	a.stash()
+	if !closed {
+		a.stash()
+	}
 	a.tabs.Select(id)
 	a.mu.Lock()
 	a.active = id
@@ -305,7 +314,7 @@ func (a *App) tabKeys(e ui.Element) {
 	}
 	switch {
 	case e.Shortcut(ui.Cmd, ui.KeyW):
-		a.closeTab(a.tabs.Selected())
+		a.requestClose(a.tabs.Selected())
 	case e.Shortcut(nextMods, nextKey):
 		a.activate(a.tabs.Next())
 	case e.Shortcut(prevMods, prevKey):
@@ -369,7 +378,7 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 	}
 	row.ContextMenu(func(m *ui.Menu) {
 		if m.Item("Close").Chosen() {
-			a.closeTab(tab.id)
+			a.requestClose(tab.id)
 		}
 		m.Separator()
 		if m.Item("Close other tabs").Disabled(a.tabs.Len() < 2).Chosen() {
@@ -396,7 +405,11 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 			icon = t.Text
 		}
 		ui.Icon(c, tabGlyph(tab)).Size(16, 16).Shrink(0).TextColor(icon)
-		label := ui.Text(c, tabLabel(tab)).FontSize(13).SingleLine().MinWidth(0).Grow(1)
+		text := tabLabel(tab)
+		if a.yamlDirty(tab.id) {
+			text = dirtyMark + text
+		}
+		label := ui.Text(c, text).FontSize(13).SingleLine().MinWidth(0).Grow(1)
 		if tab.ephemeral {
 			label.Italic()
 		}
@@ -417,7 +430,7 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 		}
 		if closeBtn.Clicked() {
 			closed = true
-			a.closeTab(tab.id)
+			a.requestClose(tab.id)
 		}
 	})
 	if row.DoubleClicked() {
@@ -467,7 +480,7 @@ func tabInactive(t *ui.Theme) ui.Color {
 
 func tabIcon(screen string) *ui.SVG {
 	if screen == "catalog" {
-		return IconNamed("plus")
+		return kit.Icon(lucide.Plus)
 	}
 	return IconFor(screen)
 }
@@ -486,7 +499,7 @@ func (a *App) openDetail(kind, objectKind, namespace, name, title string) {
 	if parent == "" {
 		parent = "overview"
 	}
-	key := kind + "\x00" + objectKind + "/" + namespace + "/" + name
+	key := detailKey(kind, objectKind, namespace, name)
 	id, created := a.tabs.ShowDetail(kind, key, title, parent)
 	if created {
 		a.mu.Lock()
@@ -565,11 +578,11 @@ func tabGlyph(tab *mainTab) *ui.SVG {
 	if tab.detail != nil {
 		switch tab.detail.kind {
 		case "logs":
-			return IconNamed("list")
+			return kit.Icon(lucide.List)
 		case "exec":
-			return IconNamed("terminal")
+			return kit.Icon(lucide.Terminal)
 		case "yaml":
-			return IconNamed("file-cog")
+			return kit.Icon(lucide.FileCog)
 		}
 	}
 	return tabIcon(tab.screen)

@@ -215,13 +215,12 @@ func placeholderColumns(id string) []string {
 // directActions run at once; every other action opens a confirm dialog and
 // runs through runConfirmed.
 var directActions = map[string]func(*App, listRow){
-	"logs":     func(a *App, row listRow) { a.openRowLogs(row) },
-	"exec":     func(a *App, row listRow) { a.openExec(row.Namespace, row.Name, "") },
-	"yaml":     func(a *App, row listRow) { a.openYAML(row.Identity) },
-	"describe": func(a *App, row listRow) { a.openDescribe(row.Identity) },
-	"forward":  func(a *App, row listRow) { a.startForward(row) },
-	"stop":     func(a *App, row listRow) { a.stopForward(row.Forward) },
-	"upgrade":  func(a *App, row listRow) { a.openHelmUpgrade(row.Namespace, row.Name) },
+	"logs":    func(a *App, row listRow) { a.openRowLogs(row) },
+	"exec":    func(a *App, row listRow) { a.openExec(row.Namespace, row.Name, "") },
+	"yaml":    func(a *App, row listRow) { a.openYAML(row.Identity) },
+	"forward": func(a *App, row listRow) { a.startForward(row) },
+	"stop":    func(a *App, row listRow) { a.stopForward(row.Forward) },
+	"upgrade": func(a *App, row listRow) { a.openHelmUpgrade(row.Namespace, row.Name) },
 }
 
 // errUnknownAction marks an action runConfirmed has no branch for.
@@ -266,8 +265,6 @@ func (a *App) ask(row listRow, action string) {
 		c.Revision = n
 	case "drain":
 		c.Drain = drainDefaults
-	case "force-delete":
-		c.Delete = cluster.DeleteOptions{Force: true}
 	}
 	a.mu.Lock()
 	a.confirm = &c
@@ -292,7 +289,7 @@ func (a *App) applyConfirm() {
 			return
 		}
 		switch c.Action {
-		case "delete", "force-delete", "evict", "uninstall":
+		case "delete", "evict", "uninstall":
 			a.dropNavFor(owner, cluster.Identity{Kind: c.Kind, Namespace: c.Namespace, Name: c.Name})
 		}
 		a.setErr("")
@@ -308,11 +305,7 @@ func (a *App) runConfirmed(c Confirm) error {
 		if c.Kind == "Application" {
 			return a.session.DeleteArgo(ctx, c.Namespace, c.Name, c.Cascade)
 		}
-		return a.session.DeleteWith(ctx, id, c.Delete)
-	case "force-delete":
-		opts := c.Delete
-		opts.Force = true
-		return a.session.DeleteWith(ctx, id, opts)
+		return a.session.Delete(ctx, id)
 	case "restart":
 		return a.session.Restart(ctx, id)
 	case "scale":

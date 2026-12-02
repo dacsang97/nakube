@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
 
 	kit "github.com/dacsang97/nakube/internal/ui"
 )
@@ -247,28 +248,27 @@ func actionButtons(c *ui.Context, t *ui.Theme, names []string, icons func(string
 	})
 }
 
+// actionIcons are the Lucide icons of the actions.
 var actionIcons = map[string]string{
-	"logs":         "scroll-text",
-	"exec":         "terminal",
-	"yaml":         "pencil",
-	"describe":     "file-text",
-	"forward":      "arrow-left-right",
-	"delete":       "trash-2",
-	"force-delete": "octagon-x",
-	"scale":        "scale",
-	"restart":      "rotate-cw",
-	"sync":         "refresh-cw",
-	"upgrade":      "circle-arrow-up",
-	"rollback":     "history",
-	"uninstall":    "package-x",
-	"stop":         "square",
-	"cordon":       "ban",
-	"uncordon":     "circle-check",
-	"drain":        "log-out",
-	"evict":        "door-open",
-	"trigger":      "zap",
-	"suspend":      "pause",
-	"resume":       "play",
+	"logs":      lucide.ScrollText,
+	"exec":      lucide.Terminal,
+	"yaml":      lucide.Pencil,
+	"forward":   lucide.ArrowLeftRight,
+	"delete":    lucide.Trash,
+	"scale":     lucide.Scale,
+	"restart":   lucide.RotateCw,
+	"sync":      lucide.RefreshCw,
+	"upgrade":   lucide.CircleArrowUp,
+	"rollback":  lucide.RotateCcwClock,
+	"uninstall": lucide.PackageX,
+	"stop":      lucide.Square,
+	"cordon":    lucide.Ban,
+	"uncordon":  lucide.CircleCheck,
+	"drain":     lucide.LogOut,
+	"evict":     lucide.DoorOpen,
+	"trigger":   lucide.Zap,
+	"suspend":   lucide.Pause,
+	"resume":    lucide.Play,
 }
 
 // ActionIcon is the icon name an action's button shows, "" for an unknown
@@ -280,33 +280,33 @@ func ActionIcon(action string) string {
 // Destructive marks actions drawn in the danger colour.
 func Destructive(action string) bool {
 	switch action {
-	case "delete", "force-delete", "uninstall", "drain", "evict":
+	case "delete", "uninstall", "drain", "evict":
 		return true
 	default:
 		return false
 	}
 }
 
-// Actions lists the action ids for a kind. Every Kubernetes kind can be
-// described; Helm releases and port-forwards are not API objects.
+// Actions lists the action ids for a kind. Helm releases and port-forwards
+// are not API objects, so they have no YAML or delete.
 func Actions(kind string) []string {
 	switch kind {
 	case "Pod":
-		return []string{"logs", "exec", "yaml", "describe", "forward", "evict", "force-delete", "delete"}
+		return []string{"logs", "exec", "yaml", "forward", "evict", "delete"}
 	case "Deployment", "StatefulSet", "ReplicaSet":
-		return []string{"yaml", "describe", "logs", "scale", "restart", "delete"}
+		return []string{"yaml", "logs", "scale", "restart", "delete"}
 	case "DaemonSet":
-		return []string{"yaml", "describe", "logs", "restart", "delete"}
+		return []string{"yaml", "logs", "restart", "delete"}
 	case "Job":
-		return []string{"yaml", "describe", "logs", "delete"}
+		return []string{"yaml", "logs", "delete"}
 	case "CronJob":
-		return []string{"logs", "trigger", "suspend", "resume", "yaml", "describe", "delete"}
+		return []string{"logs", "trigger", "suspend", "resume", "yaml", "delete"}
 	case "Node":
-		return []string{"yaml", "describe", "cordon", "uncordon", "drain"}
+		return []string{"yaml", "cordon", "uncordon", "drain"}
 	case "Service":
-		return []string{"yaml", "describe", "forward", "delete"}
+		return []string{"yaml", "forward", "delete"}
 	case "Application":
-		return []string{"sync", "rollback", "yaml", "describe", "delete"}
+		return []string{"sync", "rollback", "yaml", "delete"}
 	case "Release":
 		// Rollback lives in the Helm history panel.
 		return []string{"upgrade", "uninstall"}
@@ -315,32 +315,30 @@ func Actions(kind string) []string {
 	case "":
 		return nil
 	default:
-		return []string{"yaml", "describe", "delete"}
+		return []string{"yaml", "delete"}
 	}
 }
 
 var actionLabels = map[string]string{
-	"logs":         "Logs",
-	"exec":         "Exec",
-	"yaml":         "YAML",
-	"describe":     "Describe",
-	"forward":      "Forward",
-	"delete":       "Delete",
-	"force-delete": "Force delete",
-	"scale":        "Scale",
-	"restart":      "Restart",
-	"sync":         "Sync",
-	"upgrade":      "Upgrade",
-	"rollback":     "Rollback",
-	"uninstall":    "Uninstall",
-	"stop":         "Stop",
-	"cordon":       "Cordon",
-	"uncordon":     "Uncordon",
-	"drain":        "Drain",
-	"evict":        "Evict",
-	"trigger":      "Trigger now",
-	"suspend":      "Suspend",
-	"resume":       "Resume",
+	"logs":      "Logs",
+	"exec":      "Exec",
+	"yaml":      "YAML",
+	"forward":   "Forward",
+	"delete":    "Delete",
+	"scale":     "Scale",
+	"restart":   "Restart",
+	"sync":      "Sync",
+	"upgrade":   "Upgrade",
+	"rollback":  "Rollback",
+	"uninstall": "Uninstall",
+	"stop":      "Stop",
+	"cordon":    "Cordon",
+	"uncordon":  "Uncordon",
+	"drain":     "Drain",
+	"evict":     "Evict",
+	"trigger":   "Trigger now",
+	"suspend":   "Suspend",
+	"resume":    "Resume",
 }
 
 // Label is an action's button text; ok is false for an unknown id.

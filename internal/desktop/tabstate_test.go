@@ -14,7 +14,6 @@ type tabExtras struct {
 	NSFilter                                     map[string]bool
 	NSOpen                                       bool
 	NSQuery                                      string
-	Describe                                     *describeScreen
 	LogNamespace, LogContainer, LogSelector      string
 	LogPrevious, LogTimestamps                   bool
 	LogSince                                     int64
@@ -35,7 +34,7 @@ type tabExtras struct {
 
 func extrasFromApp(a *App) tabExtras {
 	return tabExtras{
-		a.nsFilter, a.nsOpen, a.nsQuery, a.describe, a.logNamespace, a.logContainer, a.logSelector,
+		a.nsFilter, a.nsOpen, a.nsQuery, a.logNamespace, a.logContainer, a.logSelector,
 		a.logPrevious, a.logTimestamps, a.logSince,
 		a.detailKey, a.detailConfig, a.detailSecret, a.detailObject, a.detailErr, a.detailLoading,
 		a.helmVersion, a.helmHistory, a.helmDetail, a.helmDetailKey, a.helmDetailErr, a.helmChartQuery,
@@ -45,7 +44,7 @@ func extrasFromApp(a *App) tabExtras {
 
 func extrasFromBody(b *tabBody) tabExtras {
 	return tabExtras{
-		b.nsFilter, b.nsOpen, b.nsQuery, b.describe, b.logNamespace, b.logContainer, b.logSelector,
+		b.nsFilter, b.nsOpen, b.nsQuery, b.logNamespace, b.logContainer, b.logSelector,
 		b.logPrevious, b.logTimestamps, b.logSince,
 		b.detailKey, b.detailConfig, b.detailSecret, b.detailObject, b.detailErr, b.detailLoading,
 		b.helmVersion, b.helmHistory, b.helmDetail, b.helmDetailKey, b.helmDetailErr, b.helmChartQuery,
@@ -57,7 +56,6 @@ func TestTabBodyRoundTripsNewFields(t *testing.T) {
 	a := isolatedApp(t)
 	a.nsFilter = map[string]bool{"web": true}
 	a.nsOpen, a.nsQuery = true, "kube"
-	a.describe = &describeScreen{Identity: cluster.Identity{Kind: "Pod", Namespace: "web", Name: "api"}, Text: "Name: api"}
 	a.logNamespace, a.logContainer, a.logSelector = "web", "app", "job-name=report"
 	a.logPrevious, a.logTimestamps, a.logSince = true, true, 600
 	a.secretValues = map[string]string{"web/db/password": "hunter2"}

@@ -12,8 +12,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	lucide "github.com/opengoui/icons/name"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 	"github.com/dacsang97/nakube/internal/views/catalog"
 )
 
@@ -35,7 +37,7 @@ func (a *App) drawCatalog(c *ui.Context, t *ui.Theme, current string) {
 		Err:      a.catalogErr,
 		AddPath:  &a.addPath,
 		Paste:    a.paste,
-		Pin:      IconNamed("pin"),
+		Pin:      kit.Icon(lucide.Pin),
 		OnDone:   a.closeCatalog,
 		OnAdd:    a.addCatalogPath,
 		OnPaste:  a.importPaste,

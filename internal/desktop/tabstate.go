@@ -85,7 +85,6 @@ type tabBody struct {
 	nsFilter map[string]bool
 	nsOpen   bool
 	nsQuery  string
-	describe *describeScreen
 	nav      []cluster.Identity
 
 	logNamespace  string
@@ -112,15 +111,6 @@ type tabBody struct {
 	helmCharts        []cluster.HelmChart
 	helmChartsErr     string
 	helmChartsLoading bool
-}
-
-// describeScreen is one describe tab. Async results compare the pointer,
-// like yamlScreen, so a closed or replaced tab drops a late answer.
-type describeScreen struct {
-	Identity cluster.Identity
-	Text     string
-	Err      string
-	Loading  bool
 }
 
 func cloneNamespaces(in map[string]bool) map[string]bool {
@@ -286,7 +276,6 @@ func saveInto(a *App, b *tabBody) {
 	b.nsFilter = cloneNamespaces(a.nsFilter)
 	b.nsOpen = a.nsOpen
 	b.nsQuery = a.nsQuery
-	b.describe = a.describe
 	b.nav = slices.Clone(a.nav)
 	b.logNamespace = a.logNamespace
 	b.logContainer = a.logContainer
@@ -374,7 +363,6 @@ func loadFrom(a *App, b *tabBody) {
 	a.nsFilter = cloneNamespaces(b.nsFilter)
 	a.nsOpen = b.nsOpen
 	a.nsQuery = b.nsQuery
-	a.describe = b.describe
 	a.nav = slices.Clone(b.nav)
 	a.logNamespace = b.logNamespace
 	a.logContainer = b.logContainer

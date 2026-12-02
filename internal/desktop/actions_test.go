@@ -39,36 +39,32 @@ func TestEveryActionHasALabelAndABranch(t *testing.T) {
 
 func TestKindsGetTheirLensActions(t *testing.T) {
 	cases := map[string][]string{
-		"Node":    {"yaml", "describe", "cordon", "uncordon", "drain"},
-		"CronJob": {"logs", "trigger", "suspend", "resume", "yaml", "describe", "delete"},
-		"Job":     {"yaml", "describe", "logs", "delete"},
+		"Node":    {"yaml", "cordon", "uncordon", "drain"},
+		"CronJob": {"logs", "trigger", "suspend", "resume", "yaml", "delete"},
+		"Job":     {"yaml", "logs", "delete"},
+		"Pod":     {"logs", "exec", "yaml", "forward", "evict", "delete"},
 	}
 	for kind, want := range cases {
 		if got := resource.Actions(kind); !slices.Equal(got, want) {
 			t.Errorf("%s actions = %v, want %v", kind, got, want)
 		}
 	}
-	for _, kind := range []string{"Pod", "Deployment", "ConfigMap", "Service", "Node", "CronJob"} {
-		if !slices.Contains(resource.Actions(kind), "describe") {
-			t.Errorf("%s cannot be described", kind)
+	// Like Lens, no kind offers describe or force delete.
+	for _, kind := range []string{"Pod", "Deployment", "StatefulSet", "DaemonSet", "ConfigMap", "Service", "Node", "CronJob", "Application"} {
+		for _, gone := range []string{"describe", "force-delete"} {
+			if slices.Contains(resource.Actions(kind), gone) {
+				t.Errorf("%s still offers %s", kind, gone)
+			}
 		}
-	}
-	if !slices.Contains(resource.Actions("Pod"), "evict") || !slices.Contains(resource.Actions("Pod"), "force-delete") {
-		t.Errorf("pod actions = %v", resource.Actions("Pod"))
 	}
 }
 
-func TestAskCapturesDrainAndForceOptions(t *testing.T) {
+func TestAskCapturesDrainOptions(t *testing.T) {
 	a := isolatedApp(t)
 	a.ask(listRow{Name: "n1", Identity: cluster.Identity{Kind: "Node", Name: "n1"}}, "drain")
 	got, ok := a.ConfirmIdentity()
 	if !ok || got.Drain != drainDefaults || !got.Drain.IgnoreDaemonSets {
 		t.Fatalf("drain confirm = %+v", got)
-	}
-	a.ask(listRow{Namespace: "web", Name: "p", Identity: cluster.Identity{Kind: "Pod", Namespace: "web", Name: "p"}}, "force-delete")
-	got, _ = a.ConfirmIdentity()
-	if !got.Delete.Force || got.Action != "force-delete" {
-		t.Fatalf("force-delete confirm = %+v", got)
 	}
 }
 

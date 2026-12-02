@@ -21,7 +21,7 @@ import (
 const longContainer = "istio-proxy-sidecar-with-a-very-long-container-name-v2"
 
 // podActionLabels are a Pod's header actions, in order.
-var podActionLabels = []string{"Logs", "Exec", "Describe", "Forward", "Evict", "Force delete", "Edit", "Delete"}
+var podActionLabels = []string{"Logs", "Exec", "Forward", "Evict", "Edit", "Delete"}
 
 // stubServices replaces the drawer's Services read for one test.
 func stubServices(t *testing.T, services []serviceRef) {
@@ -392,7 +392,7 @@ func TestDestructiveActionsAreTinted(t *testing.T) {
 	for _, tc := range []struct {
 		label string
 		red   bool
-	}{{"Evict", true}, {"Force delete", true}, {"Delete", true}, {"Logs", false}, {"Describe", false}, {"Edit", false}} {
+	}{{"Evict", true}, {"Delete", true}, {"Logs", false}, {"Forward", false}, {"Edit", false}} {
 		r := mustFind(t, tt, tc.label)
 		if got := reddish(img, r, scale) > 0; got != tc.red {
 			t.Errorf("%q tinted red = %v, want %v", tc.label, got, tc.red)
@@ -484,4 +484,26 @@ func reddish(img *image.RGBA, r ui.Rect, scale float32) int {
 		}
 	}
 	return n
+}
+
+// Lens offers neither Describe nor Force delete in a drawer header, for any
+// kind; plain Delete and a Pod's Evict stay.
+func TestDrawerHeaderHasNoDescribeOrForceDelete(t *testing.T) {
+	a, tt := podDetailApp(t, 0, 1568, 882)
+	for _, kind := range []string{"Pod", "Deployment"} {
+		if kind == "Deployment" {
+			a.pushResource(mustIdentity("Deployment", "prod", "web"))
+			tt.Frame()
+			mustFind(t, tt, "Deployment: web")
+			mustFind(t, tt, "Scale")
+		} else {
+			mustFind(t, tt, "Evict")
+		}
+		mustFind(t, tt, "Delete")
+		for _, gone := range []string{"Describe", "Force delete"} {
+			if _, ok := tt.Find(gone); ok {
+				t.Fatalf("%s drawer header still offers %q", kind, gone)
+			}
+		}
+	}
 }

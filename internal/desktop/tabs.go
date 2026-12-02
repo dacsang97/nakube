@@ -76,6 +76,16 @@ func (s *tabStrip) byScreen(screen string) (string, bool) {
 	return "", false
 }
 
+// byDetail is the detail tab opened under key (detailKey), if any.
+func (s *tabStrip) byDetail(key string) (string, bool) {
+	for _, t := range s.tabs {
+		if t.detail != nil && t.detail.key == key {
+			return t.id, true
+		}
+	}
+	return "", false
+}
+
 func (s *tabStrip) Detail(id string) *tabDetail {
 	t := s.tab(id)
 	if t == nil {

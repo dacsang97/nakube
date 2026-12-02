@@ -7,6 +7,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
+
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
 const (
@@ -94,7 +97,7 @@ func DrawSelector(c *ui.Context, t *ui.Theme, s Selector) {
 	button := ui.Button(c, "").Shrink(0).MaxWidth(popoverWidth).Label("Namespace filter")
 	button.Children(func() {
 		ui.Text(c, s.Label()).SingleLine().FontSize(12)
-		caret(c, t)
+		ui.Icon(c, kit.Icon(lucide.ChevronDown)).Size(14, 14).Shrink(0).TextColor(t.TextMuted)
 	})
 	if button.Clicked() {
 		*s.Open = !*s.Open
@@ -130,14 +133,5 @@ func DrawSelector(c *ui.Context, t *ui.Theme, s Selector) {
 				}
 			})
 		})
-	})
-}
-
-// caret draws the downward arrow of a button opening something below it.
-func caret(c *ui.Context, t *ui.Theme) {
-	ui.Box(c).Size(10, 10).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
-		var path ui.Path
-		path.MoveTo(r.X+r.W*0.1, r.Y+r.H*0.3).LineTo(r.X+r.W*0.5, r.Y+r.H*0.7).LineTo(r.X+r.W*0.9, r.Y+r.H*0.3)
-		p.StrokePath(&path, 1.5, t.TextMuted)
 	})
 }

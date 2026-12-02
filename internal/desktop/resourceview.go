@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -225,18 +226,18 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 	rightPanel(c, t, "Resource details", width).Children(func() {
 		ui.Row(c).Shrink(0).MinHeight(sideTitleH).Padding(4, 8, 4, 8).Gap(4).AlignItems(ui.Center).Wrap().Background(tabInactive(t)).Label("Detail header").Children(func() {
 			ui.Row(c).Grow(1).MinWidth(120).Gap(4).AlignItems(ui.Center).Children(func() {
-				if depth > 1 && panelHeaderButton(c, t, "Back", "chevron-left", false).Clicked() {
+				if depth > 1 && panelHeaderButton(c, t, "Back", lucide.ChevronLeft, false).Clicked() {
 					a.navBack()
 				}
 				title := navTitle(id)
 				ui.Text(c, title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0).Tooltip(title).Padding(0, 0, 0, 4)
-				if panelHeaderButton(c, t, "Copy name", "copy", false).Clicked() {
+				if panelHeaderButton(c, t, "Copy name", lucide.Copy, false).Clicked() {
 					c.WriteClipboard(id.Name)
 				}
 			})
 			ui.Row(c).Gap(2).AlignItems(ui.Center).MinWidth(0).Children(func() {
 				resource.ActionBar(c, t, a.detailList(row), 0)
-				if panelHeaderButton(c, t, "Close details", "x", false).Clicked() {
+				if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
 					a.navClear()
 				}
 			})
@@ -255,7 +256,7 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 func (a *App) detailList(row listRow) resource.List {
 	return resource.List{
 		Rows:  []resource.Row{{Kind: row.Identity.Kind, Name: row.Name}},
-		Icons: IconNamed,
+		Icons: kit.Icon,
 		Allow: func(action string) bool { return a.actionAllowed(row, action) },
 		OnAction: func(_ int, action string) {
 			switch action {
@@ -636,30 +637,30 @@ func (a *App) drawPodMetrics(c *ui.Context, t *ui.Theme, id cluster.Identity) {
 	colors := kit.Colors()
 	for _, m := range []struct {
 		name   string
+		legend string
 		color  ui.Color
 		format func(float64) string
 		value  func(podSample) float64
 	}{
-		{"CPU", colors.CPU, overview.FormatMilli, func(s podSample) float64 { return float64(s.CPUMilli) }},
-		{"Memory", colors.Memory, overview.FormatBytes, func(s podSample) float64 { return float64(s.MemoryBytes) }},
+		{"CPU", "CPU Usage", colors.CPU, overview.FormatMilli, func(s podSample) float64 { return float64(s.CPUMilli) }},
+		{"Memory", "Memory", colors.Memory, overview.FormatBytes, func(s podSample) float64 { return float64(s.MemoryBytes) }},
 	} {
-		var bars []kit.Sample
+		var samples []kit.Sample
 		hi := 1.0
 		for _, s := range history {
 			if s.At.Before(start) {
 				continue
 			}
 			v := m.value(s)
-			bars = append(bars, kit.Sample{At: s.At, Value: v, OK: true})
+			samples = append(samples, kit.Sample{At: s.At, Value: v, OK: true})
 			hi = max(hi, v)
 		}
 		ui.Column(c).Gap(4).MinWidth(0).Label(m.name + " chart").Children(func() {
-			if len(bars) == 0 {
+			if len(samples) == 0 {
 				ui.Text(c, m.name+": no readings in this range").TextColor(t.TextMuted)
 				return
 			}
-			kit.Bars(c, t, start, end, bars, hi*1.15, m.color, m.format)
-			kit.Legend(c, t, []kit.Swatch{{Color: m.color, Name: m.name + " Usage", Value: m.format(bars[len(bars)-1].Value)}})
+			kit.Trend(c, t, m.legend, start, end, samples, hi*1.15, m.color, m.format)
 		})
 	}
 }
