@@ -187,10 +187,11 @@ func TestWorkloadRowOpensDrawerBesideList(t *testing.T) {
 	if drawerHeader.Y != mainHeader.Y || drawerHeader.Y != sideHeader.Y {
 		t.Fatalf("shell headers are not aligned: side=%+v main=%+v drawer=%+v", sideHeader, mainHeader, drawerHeader)
 	}
-	for _, want := range []string{"Copy name", "Edit", "Delete", "Close details"} {
+	for _, want := range []string{"Edit", "Delete", "Close details"} {
 		mustFind(t, tt, want)
 	}
-	if err := tt.Click("Copy name"); err != nil {
+	// The title copies the name.
+	if err := tt.Click("Deployment: web"); err != nil {
 		t.Fatal(err)
 	}
 	if got := tt.Clipboard(); got != "web" {
@@ -277,7 +278,7 @@ func TestInspectRowsOpenDrawerBesideList(t *testing.T) {
 			if !tt.HasText(test.title) || !tt.HasText(test.detail) {
 				t.Fatalf("missing %q or %q in %v", test.title, test.detail, tt.Texts())
 			}
-			for _, want := range []string{"Copy name", "Edit", "Delete", "Close details"} {
+			for _, want := range []string{"Edit", "Delete", "Close details"} {
 				if want == "Delete" && test.noRemove {
 					if _, ok := tt.Find(want); ok {
 						t.Fatalf("%s header offers Delete", test.name)
@@ -347,12 +348,13 @@ func TestArgoResourcesUseSharedShellPanel(t *testing.T) {
 			t.Fatalf("Argo detail missing %q in %v", want, tt.Texts())
 		}
 	}
-	for _, want := range []string{"Copy name", "Edit", "Remove", "Close details"} {
+	for _, want := range []string{"Edit", "Remove", "Close details"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Fatalf("Argo detail header missing %q", want)
 		}
 	}
-	if err := tt.Click("Copy name"); err != nil {
+	// The title copies the name.
+	if err := tt.Click("argo/shop"); err != nil {
 		t.Fatal(err)
 	}
 	if got := tt.Clipboard(); got != "argo/shop" {

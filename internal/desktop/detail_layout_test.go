@@ -538,13 +538,49 @@ func TestDrawerHeaderActionOrder(t *testing.T) {
 		}
 	}
 	assertOrder("Pod",
-		[]string{"Logs", "Exec", "Forward", "Edit", "Evict", "Delete", "Copy name", "Close details"},
-		map[string]float32{"Forward": resource.GroupGap, "Edit": resource.GroupGap, "Evict": resource.WideGap, "Copy name": resource.WideGap})
+		[]string{"Logs", "Exec", "Forward", "Edit", "Evict", "Delete", "Close details"},
+		map[string]float32{"Forward": resource.GroupGap, "Edit": resource.GroupGap, "Evict": resource.WideGap, "Close details": resource.WideGap})
 
 	a.pushResource(mustIdentity("Deployment", "prod", "web"))
 	tt.Frame()
 	mustFind(t, tt, "Deployment: web")
 	assertOrder("Deployment",
-		[]string{"Logs", "Scale", "Restart", "Edit", "Delete", "Copy name", "Close details"},
-		map[string]float32{"Scale": resource.GroupGap, "Edit": resource.GroupGap, "Delete": resource.WideGap, "Copy name": resource.WideGap})
+		[]string{"Logs", "Scale", "Restart", "Edit", "Delete", "Close details"},
+		map[string]float32{"Scale": resource.GroupGap, "Edit": resource.GroupGap, "Delete": resource.WideGap, "Close details": resource.WideGap})
+}
+
+// The header has no Copy button: clicking the title copies the object's
+// name, not the title, and a "Copied" check follows the title.
+func TestDrawerTitleCopiesName(t *testing.T) {
+	_, tt := podDetailApp(t, 0, 1568, 882)
+	header := mustFind(t, tt, "Detail header")
+	if r, ok := tt.Find("Copy name"); ok && r.Y < header.Y+header.H {
+		t.Fatalf("the header still has a Copy name button at %v", r)
+	}
+	if _, ok := tt.Find("Copied"); ok {
+		t.Fatal("Copied shows before any click")
+	}
+	title := mustFind(t, tt, "Pod: web-abc-1")
+	tt.Move(title.X+title.W/2, title.Y+title.H/2)
+	if tt.Cursor() != ui.CursorPointer {
+		t.Fatalf("cursor over the title = %v, want a pointer", tt.Cursor())
+	}
+	tt.Advance(700 * time.Millisecond)
+	if !tt.HasText("web-abc-1 — click to copy") {
+		t.Fatalf("no full-name tooltip: %v", tt.Texts())
+	}
+	if err := tt.Click("Pod: web-abc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != "web-abc-1" {
+		t.Fatalf("title click copied %q, want the full name", got)
+	}
+	copied := mustFind(t, tt, "Copied")
+	if copied.Y > header.Y+header.H || copied.X < title.X {
+		t.Fatalf("Copied at %v is not beside the title %v", copied, title)
+	}
+	tt.Advance(3 * time.Second)
+	if _, ok := tt.Find("Copied"); ok {
+		t.Fatal("Copied stays after two seconds")
+	}
 }

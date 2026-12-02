@@ -135,10 +135,10 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 	rightPanel(c, t, panel.label, width).Children(func() {
 		ui.Row(c).Height(sideTitleH).Shrink(0).Padding(0, 8, 0, 12).Gap(4).AlignItems(ui.Center).Background(tabInactive(t)).Label("Detail panel header").Children(func() {
 			ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, panel.title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0).Tooltip(panel.title)
+				a.copyTitle(c, t, panel.title, panel.copyText, panel.label+"\x00"+panel.title+"\x00"+panel.copyText)
 			})
 			// The drawer's grammar (resource.ActionBar): Edit, the destructive
-			// Remove, then Copy and Close, the groups set apart.
+			// Remove, then Close, the groups set apart.
 			ui.Row(c).Gap(resource.WideGap).AlignItems(ui.Center).Shrink(0).Children(func() {
 				if panel.onEdit != nil && panelHeaderButton(c, t, "Edit", lucide.Pencil, false).Clicked() {
 					panel.onEdit()
@@ -146,25 +146,12 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 				if panel.onRemove != nil && panelHeaderButton(c, t, "Remove", lucide.Trash, true).Clicked() {
 					panel.onRemove()
 				}
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-					copyKey := panel.label + "\x00" + panel.title + "\x00" + panel.copyText
-					copyLabel, copyIcon := "Copy name", lucide.Copy
-					if a.detailCopiedKey == copyKey && c.Now().Before(a.detailCopiedUntil) {
-						copyLabel, copyIcon = "Copied", lucide.Check
-					}
-					if panelHeaderButton(c, t, copyLabel, copyIcon, false).Clicked() {
-						c.WriteClipboard(panel.copyText)
-						a.detailCopiedKey = copyKey
-						a.detailCopiedUntil = c.Now().Add(2 * time.Second)
-						c.After(2 * time.Second)
-					}
-					if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
-						a.row = -1
-						a.listKey = ""
-						a.detailPanel = nil
-						a.detailPanelOpen = false
-					}
-				})
+				if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
+					a.row = -1
+					a.listKey = ""
+					a.detailPanel = nil
+					a.detailPanelOpen = false
+				}
 			})
 		})
 		pad := kit.SectionPadding(density)
@@ -175,6 +162,27 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 		})
 		a.detailResize(c, width)
 	})
+}
+
+// copyTitle paints a header's title as the way to copy text, the object's
+// full name however the title is cut: a click writes it to the clipboard
+// and a check named "Copied" follows the title for two seconds. key tells
+// this header's copy from another's.
+func (a *App) copyTitle(c *ui.Context, t *ui.Theme, title, text, key string) {
+	b := ui.Button(c, "").Padding(0, 0, 0, 4).Radius(4).Border(0, ui.Transparent).Background(ui.Transparent).
+		Justify(ui.Start).Shrink(1).MinWidth(0).Cursor(ui.CursorPointer).Tooltip(text + " — click to copy")
+	b.Children(func() {
+		ui.Text(c, title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0)
+	})
+	if b.Clicked() {
+		c.WriteClipboard(text)
+		a.detailCopiedKey = key
+		a.detailCopiedUntil = c.Now().Add(2 * time.Second)
+		c.After(2 * time.Second)
+	}
+	if a.detailCopiedKey == key && c.Now().Before(a.detailCopiedUntil) {
+		ui.Icon(c, kit.Icon(lucide.Check)).Size(14, 14).Shrink(0).TextColor(t.Success).Label("Copied").Tooltip("Copied")
+	}
 }
 
 // detailResize is the detail card's leading edge. A drag keeps the width
