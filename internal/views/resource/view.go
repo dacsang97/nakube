@@ -125,7 +125,7 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 		count = len(shown)
 	}
 	var table ui.Element
-	activated := false
+	changed, activated := false, false
 	// MinWidth(0) lets this box shrink below the columns' total, so the
 	// table scrolls sideways (header with it) instead of widening the page.
 	ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Fill().Children(func() {
@@ -134,9 +134,9 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 			if shown != nil {
 				i = shown[row]
 			}
-			if kit.ChosenCell(c, row == *list.Selected, func() { ui.Text(c, list.Rows[i].Cells[col]) }) {
-				activated = true
-			}
+			pick := kit.Cell(c, list.Selected, row, func() { ui.Text(c, list.Rows[i].Cells[col]) })
+			changed = changed || pick.Changed
+			activated = activated || pick.Activated
 		}).Fill()
 	})
 	index := *list.Selected
@@ -145,7 +145,7 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 		// Selected is a position in the filtered table; report the row it is.
 		index = shown[index]
 	}
-	return kit.Selection{Index: index, Valid: valid, Changed: table.Changed(), Submitted: activated || table.Submitted()}
+	return kit.Selection{Index: index, Valid: valid, Changed: changed || table.Changed(), Submitted: activated || table.Submitted()}
 }
 
 // ActionBar paints every allowed action of the row's kind for the details

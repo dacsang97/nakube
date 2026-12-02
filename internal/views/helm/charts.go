@@ -87,24 +87,26 @@ func DrawChartBrowser(c *ui.Context, t *ui.Theme, b ChartBrowser) {
 	}
 	ui.Table(c, &ui.ListState{}, cols, len(charts), func(i, col int) {
 		ch := charts[i]
-		switch col {
-		case 0:
-			name := ch.Name
-			if ch.Repo != "" {
-				name = ch.Repo + "/" + ch.Name
+		kit.Cell(c, nil, i, func() {
+			switch col {
+			case 0:
+				name := ch.Name
+				if ch.Repo != "" {
+					name = ch.Repo + "/" + ch.Name
+				}
+				ui.Text(c, dash(name))
+			case 1:
+				ui.Text(c, dash(ch.Version))
+			case 2:
+				ui.Text(c, dash(ch.AppVersion))
+			case 3:
+				ui.Text(c, dash(ch.Description))
+			default:
+				if ui.Button(c, "Install").Clicked() {
+					b.OnInstall(ch)
+				}
 			}
-			ui.Text(c, dash(name))
-		case 1:
-			ui.Text(c, dash(ch.Version))
-		case 2:
-			ui.Text(c, dash(ch.AppVersion))
-		case 3:
-			ui.Text(c, dash(ch.Description))
-		default:
-			if ui.Button(c, "Install").Clicked() {
-				b.OnInstall(ch)
-			}
-		}
+		})
 	}).Height(240)
 }
 

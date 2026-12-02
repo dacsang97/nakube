@@ -584,3 +584,77 @@ func TestDrawerTitleCopiesName(t *testing.T) {
 		t.Fatal("Copied stays after two seconds")
 	}
 }
+
+// TestDrawerTextSelectsAndCopies pins that the drawer's read-only text is
+// selectable as in Lens: a double click on a value selects its word, a
+// drag over a code chip selects its text, Cmd+C copies the selection, and
+// a drag from one value into the next row selects across both.
+func TestDrawerTextSelectsAndCopies(t *testing.T) {
+	_, tt := podDetailApp(t, 0, 1568, 882)
+	// The value sits past the key column and the row's gap.
+	key := mustFind(t, tt, "QoS Class")
+	x, y := key.X+key.W+8+6, key.Y+key.H/2
+	tt.Advance(time.Second)
+	tt.ClickAt(x, y)
+	tt.Advance(50 * time.Millisecond)
+	tt.ClickAt(x, y)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != "Burstable" {
+		t.Fatalf("double click on a value copied %q, want %q", got, "Burstable")
+	}
+
+	// From the QoS value to past the end of the next row: the value, the
+	// next key and its value, a line each.
+	tt.Advance(time.Second)
+	next := mustFind(t, tt, "Restarts row")
+	ny := next.Y + next.H/2
+	tt.Press(key.X+key.W+8.5, y)
+	tt.Move(key.X+key.W+60, ny)
+	tt.Move(key.X+480, ny)
+	tt.Release(key.X+480, ny)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got, want := tt.Clipboard(), "Burstable\nRestarts\n0"; got != want {
+		t.Fatalf("drag across two rows copied %q, want %q", got, want)
+	}
+
+	tt.Advance(time.Second)
+	chip := mustFind(t, tt, "Code nginx:1")
+	cy := chip.Y + chip.H/2
+	tt.Press(chip.X+8.5, cy)
+	tt.Move(chip.X+chip.W/2, cy)
+	tt.Move(chip.X+chip.W-8, cy)
+	tt.Release(chip.X+chip.W-8, cy)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != "nginx:1" {
+		t.Fatalf("drag over a code chip copied %q, want %q", got, "nginx:1")
+	}
+}
+
+// TestTableCellSelectsTextAndRowStillOpens pins kit.Cell in the app's
+// resource table: a plain click on a row opens its drawer and leaves the
+// arrow keys moving the choice, and a drag over a cell's text selects it
+// for Cmd+C while choosing its row.
+func TestTableCellSelectsTextAndRowStillOpens(t *testing.T) {
+	a, tt := podDetailApp(t, 0, 1568, 882)
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
+		t.Fatalf("click on the row opened %v", got)
+	}
+	tt.Key(0, ui.KeyUp)
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: db-0"}) {
+		t.Fatalf("Up after the click opened %v, want the row above", got)
+	}
+	tt.Advance(time.Second)
+	cell := mustFind(t, tt, "web-abc-1")
+	y := cell.Y + cell.H/2
+	tt.Press(cell.X+0.5, y)
+	tt.Move(cell.X+cell.W/2, y)
+	tt.Move(cell.X+cell.W+4, y)
+	tt.Release(cell.X+cell.W+4, y)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != "web-abc-1" {
+		t.Fatalf("drag over a cell copied %q, want %q", got, "web-abc-1")
+	}
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
+		t.Fatalf("press in a cell opened %v, want its row", got)
+	}
+}

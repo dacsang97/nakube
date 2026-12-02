@@ -13,8 +13,8 @@ type Column struct {
 
 // Selection reports the current table row and what the user did to it
 // this frame. Changed is a new choice. Submitted is the chosen row
-// activated without a new choice: a click on it again (ChosenCell), a
-// double click, or Enter (the table's Submitted).
+// activated without a new choice: a press on it again (Cell), a double
+// click, or Enter (the table's Submitted).
 type Selection struct {
 	Index     int
 	Valid     bool
@@ -22,18 +22,52 @@ type Selection struct {
 	Submitted bool
 }
 
-// ChosenCell builds a table cell with content. In the row already chosen
-// it also takes the click, which the table reports only when it changes
-// the choice, and reports it: a screen opens that row again. Other rows
-// are built bare, so a click on them still chooses them.
-func ChosenCell(c *ui.Context, chosen bool, content func()) bool {
-	if !chosen {
-		content()
-		return false
+// CellPick is what a press in a Cell did to its table's choice, reported
+// in the frame the press brings.
+type CellPick struct {
+	// Changed: the press chose the cell's row.
+	Changed bool
+	// Activated: the press was on the row already chosen, or the second
+	// of a double click.
+	Activated bool
+}
+
+// Cell builds a table cell whose text the user can select and copy, as
+// in a page: a drag selects across the cell, a double click a word, and
+// Cmd+C (Ctrl+C), Edit › Copy or the context menu copies the selection.
+// The table's row would otherwise own the text, as a control does, and
+// take every press. A press in the cell still chooses the row when
+// selected, the table's ListState.Selected, is set: *selected becomes row
+// (Changed), or, with row chosen already, the press activates it
+// (Activated), as a click on it again or a double click would. A nil
+// selected only makes the text selectable.
+func Cell(c *ui.Context, selected *int, row int, content func()) CellPick {
+	box := ui.Box(c).FillWidth().MinWidth(0).Selectable()
+	var pick CellPick
+	if selected != nil {
+		press := ui.Local(box, "press", func() int { return 0 })
+		if clicks := *press; clicks > 0 {
+			*press = 0
+			pick.Changed = *selected != row
+			pick.Activated = !pick.Changed || clicks > 1
+			*selected = row
+		}
+		// The press goes on to the text, which starts a selection there;
+		// the next frame applies the choice.
+		box.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+				*press = max(ev.Clicks, 1)
+			}
+			return false
+		})
+		if *selected == row {
+			// The chosen row is in the accent color, where the theme's
+			// highlight would not show.
+			box.SelectionColor(ui.RGBA(255, 255, 255, 0.35))
+		}
 	}
-	cell := ui.Box(c).FillWidth().MinWidth(0)
-	cell.Children(content)
-	return cell.Clicked()
+	box.Children(content)
+	return pick
 }
 
 // Board is a searchable resource list. Screens own row semantics and render
@@ -120,17 +154,19 @@ func note(c *ui.Context, t *ui.Theme, b Board) {
 }
 
 func boardBody(c *ui.Context, b Board) (changed, submitted bool) {
-	activated := false
+	var selected *int
+	if b.State != nil {
+		selected = b.State.Selected
+	}
 	table := ui.Table(c, b.State, tableColumns(b.Columns), b.Rows, func(row, col int) {
 		if b.Cell == nil {
 			return
 		}
-		chosen := b.State != nil && b.State.Selected != nil && *b.State.Selected == row
-		if ChosenCell(c, chosen, func() { b.Cell(c, row, col) }) {
-			activated = true
-		}
+		pick := Cell(c, selected, row, func() { b.Cell(c, row, col) })
+		changed = changed || pick.Changed
+		submitted = submitted || pick.Activated
 	}).Grow(1).MinWidth(0).FillHeight()
-	return table.Changed(), activated || table.Submitted()
+	return changed || table.Changed(), submitted || table.Submitted()
 }
 
 func selectedRow(b Board) int {

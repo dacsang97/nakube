@@ -241,7 +241,8 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 			})
 		})
 		pad := kit.SectionPadding(d)
-		ui.Scroll(c).Grow(1).FillHeight().Label("Detail content").Children(func() {
+		// The drawer's text is one selection, as a Lens details page.
+		ui.Scroll(c).Grow(1).FillHeight().Selectable().Label("Detail content").Children(func() {
 			ui.Column(c).Padding(pad).Gap(18).MinWidth(0).Children(func() {
 				a.drawDetailPage(c, t, id, row, cols, found, d)
 			})

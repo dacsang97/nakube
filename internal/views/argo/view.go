@@ -298,13 +298,13 @@ func activityColor(t *ui.Theme, category string) ui.Color {
 // choice: a new one (Changed), or the chosen row activated again by a
 // click, a double click or Enter (Submitted).
 func pickTable(c *ui.Context, index *int, cols []ui.TableColumn, n int, text func(i, col int) string) kit.Selection {
-	activated := false
+	changed, activated := false, false
 	table := ui.Table(c, &ui.ListState{Selected: index}, cols, n, func(i, col int) {
-		if kit.ChosenCell(c, i == *index, func() { ui.Text(c, text(i, col)) }) {
-			activated = true
-		}
+		pick := kit.Cell(c, index, i, func() { ui.Text(c, text(i, col)) })
+		changed = changed || pick.Changed
+		activated = activated || pick.Activated
 	})
-	return kit.Selection{Index: *index, Valid: *index >= 0, Changed: table.Changed(), Submitted: activated || table.Submitted()}
+	return kit.Selection{Index: *index, Valid: *index >= 0, Changed: changed || table.Changed(), Submitted: activated || table.Submitted()}
 }
 
 // pick draws a page's table at its selection and keeps the choice there.

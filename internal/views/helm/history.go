@@ -55,24 +55,26 @@ func DrawHistory(c *ui.Context, t *ui.Theme, h History) {
 	kit.Heading(c, t, "History")
 	ui.Table(c, &ui.ListState{}, cols, len(rows), func(i, col int) {
 		r := rows[i]
-		switch col {
-		case 0:
-			ui.Text(c, strconv.Itoa(r.Revision))
-		case 1:
-			ui.Text(c, dash(r.Updated))
-		case 2:
-			ui.Text(c, dash(r.Status))
-		case 3:
-			ui.Text(c, dash(r.Chart))
-		case 4:
-			ui.Text(c, dash(r.AppVersion))
-		case 5:
-			ui.Text(c, dash(r.Description))
-		default:
-			if ui.Button(c, "Rollback").Clicked() {
-				h.OnRollback(r.Revision)
+		kit.Cell(c, nil, i, func() {
+			switch col {
+			case 0:
+				ui.Text(c, strconv.Itoa(r.Revision))
+			case 1:
+				ui.Text(c, dash(r.Updated))
+			case 2:
+				ui.Text(c, dash(r.Status))
+			case 3:
+				ui.Text(c, dash(r.Chart))
+			case 4:
+				ui.Text(c, dash(r.AppVersion))
+			case 5:
+				ui.Text(c, dash(r.Description))
+			default:
+				if ui.Button(c, "Rollback").Clicked() {
+					h.OnRollback(r.Revision)
+				}
 			}
-		}
+		})
 	}).Height(180)
 }
 

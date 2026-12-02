@@ -155,7 +155,7 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 			})
 		})
 		pad := kit.SectionPadding(density)
-		ui.Scroll(c).Grow(1).FillHeight().Label("Detail panel sections").Children(func() {
+		ui.Scroll(c).Grow(1).FillHeight().Selectable().Label("Detail panel sections").Children(func() {
 			ui.Column(c).Padding(pad).Gap(pad).Children(func() {
 				panel.draw(c, t)
 			})

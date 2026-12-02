@@ -197,14 +197,17 @@ func inventory(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int
 			}
 			ui.Text(c, message).Padding(4, 16, 20, 16).TextColor(t.TextMuted)
 		default:
+			var selected *int
+			if state != nil {
+				selected = state.Selected
+			}
 			activated := false
 			table := ui.Table(c, state, columns(), len(page.Rows), func(row, col int) {
-				chosen := state != nil && state.Selected != nil && *state.Selected == row
-				if kit.ChosenCell(c, chosen, func() { drawCell(c, t, page.Rows[row], row, col, state, now) }) {
-					activated = true
-				}
+				pick := kit.Cell(c, selected, row, func() { drawCell(c, t, page.Rows[row], row, col, state, now) })
+				changed = changed || pick.Changed
+				activated = activated || pick.Activated
 			}).Height(360).FillWidth()
-			changed, submitted = table.Changed(), activated || table.Submitted()
+			changed, submitted = changed || table.Changed(), activated || table.Submitted()
 		}
 	})
 	return changed, submitted
