@@ -1,13 +1,58 @@
 package logs
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 )
 
 func draw(page Page) *ui.Tester {
+	page.List = &ui.ListState{}
 	return ui.NewTester(func(c *ui.Context) { Draw(c, c.Theme(), page) }, 1000, 500)
+}
+
+func numbered(n int) []Line {
+	out := make([]Line, n)
+	for i := range out {
+		out[i] = Line{Pod: "p", Text: fmt.Sprintf("L%04d.", i)}
+	}
+	return out
+}
+
+// TestFollowKeepsNewestLineInView pins the auto-scroll: the table opens on
+// the newest line, stays on it as lines come while Follow is on, stays put
+// while it is off, and jumps back to the newest line when it is on again.
+func TestFollowKeepsNewestLineInView(t *testing.T) {
+	follow := true
+	list := &ui.ListState{}
+	lines := numbered(200)
+	tt := ui.NewTester(func(c *ui.Context) {
+		Draw(c, c.Theme(), Page{Pod: "p", Filter: new(string), Follow: &follow, List: list, Lines: lines})
+	}, 1000, 500)
+	if !tt.HasText("L0199.") || tt.HasText("L0000.") {
+		t.Fatalf("did not open on the newest line: %v", tt.Texts())
+	}
+	lines = numbered(260)
+	tt.Frame()
+	if !tt.HasText("L0259.") {
+		t.Fatalf("follow lost the newest line: %v", tt.Texts())
+	}
+	if err := tt.Click("Follow on"); err != nil {
+		t.Fatal(err)
+	}
+	lines = numbered(300)
+	tt.Frame()
+	if follow || tt.HasText("L0299.") || !tt.HasText("L0259.") {
+		t.Fatalf("follow off still moved to new lines (follow=%v): %v", follow, tt.Texts())
+	}
+	if err := tt.Click("Follow off"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !follow || !tt.HasText("L0299.") {
+		t.Fatalf("follow on did not jump to the newest line: %v", tt.Texts())
+	}
 }
 
 func TestNilCallbacksHideOptions(t *testing.T) {
@@ -60,16 +105,16 @@ func TestOptionTogglesFlipStateAndCallBack(t *testing.T) {
 	}
 }
 
-func TestContainerChooserBlocksUntilChosen(t *testing.T) {
+func TestContainerChooserSwitchesContainer(t *testing.T) {
 	var chosen []string
 	page := Page{
 		Pod: "p", Filter: new(string), Follow: new(bool),
-		Containers: []string{"app", "sidecar"}, OnContainer: func(n string) { chosen = append(chosen, n) },
-		Lines: []Line{{Pod: "p", Text: "stale-line"}},
+		Containers: []string{"app", "sidecar"}, Container: "app", OnContainer: func(n string) { chosen = append(chosen, n) },
+		Lines: []Line{{Pod: "p", Text: "app-line"}},
 	}
 	tt := draw(page)
-	if !tt.HasText("Choose a container to stream its logs") || tt.HasText("stale-line") {
-		t.Fatalf("chooser state not shown: %v", tt.Texts())
+	if !tt.HasText("app-line") || !tt.HasText("sidecar") {
+		t.Fatalf("lines or chooser missing: %v", tt.Texts())
 	}
 	if err := tt.Click("sidecar"); err != nil {
 		t.Fatal(err)

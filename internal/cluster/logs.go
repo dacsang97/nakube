@@ -3,6 +3,8 @@ package cluster
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -16,6 +18,41 @@ const (
 	logFlushInterval  = 60 * time.Millisecond
 	logFlushMaxLines  = 256
 )
+
+// DefaultContainerAnnotation names the container kubectl logs and exec use
+// when a request names none.
+const DefaultContainerAnnotation = "kubectl.kubernetes.io/default-container"
+
+// DefaultContainer is the container a logs view or shell opens on when none
+// is chosen, as kubectl and Lens pick it: the one DefaultContainerAnnotation
+// names when the pod has it, else the first. "" when the pod has none.
+func DefaultContainer(pod *corev1.Pod) string {
+	if name := pod.Annotations[DefaultContainerAnnotation]; name != "" {
+		for _, c := range pod.Spec.Containers {
+			if c.Name == name {
+				return name
+			}
+		}
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return ""
+	}
+	return pod.Spec.Containers[0].Name
+}
+
+// PodDefaultContainer reads the pod and returns its DefaultContainer, for a
+// pod the caller has not seen yet. Logs and shells use it. It does not write.
+func (s *Session) PodDefaultContainer(ctx context.Context, namespace, pod string) (string, error) {
+	cs, err := s.clientset()
+	if err != nil {
+		return "", err
+	}
+	p, err := cs.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	return DefaultContainer(p), nil
+}
 
 // LogLine is one owned line from a fan-out stream.
 type LogLine struct {
@@ -80,6 +117,8 @@ func podLogOptions(opts LogOptions) *corev1.PodLogOptions {
 
 // FanoutLogs lists pods by selector and starts one stream per container.
 // Lines are tagged with pod and container. Each batch is copied before return.
+// It returns once every stream ends, with the streams' errors joined; a
+// selector matching no pod is an error too, so an empty view says why.
 func (s *Session) FanoutLogs(ctx context.Context, namespace, selector string, follow bool, tail int64, onBatch func([]LogLine)) error {
 	cs, err := s.clientset()
 	if err != nil {
@@ -91,23 +130,32 @@ func (s *Session) FanoutLogs(ctx context.Context, namespace, selector string, fo
 	}
 	targets := fanoutTargets(list.Items)
 	if len(targets) == 0 {
-		return nil
+		return fmt.Errorf("no pods match %s in %s", selector, namespace)
 	}
-	var wg sync.WaitGroup
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
 	for _, target := range targets {
 		wg.Add(1)
 		go func(podName, container string) {
 			defer wg.Done()
-			_ = s.StreamLogs(ctx, namespace, podName, container, follow, tail, func(lines []string) {
+			err := s.StreamLogs(ctx, namespace, podName, container, follow, tail, func(lines []string) {
 				if onBatch == nil {
 					return
 				}
 				onBatch(tagLines(podName, container, lines))
 			})
+			if err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("%s/%s: %w", podName, container, err))
+				mu.Unlock()
+			}
 		}(target.pod, target.container)
 	}
 	wg.Wait()
-	return nil
+	return errors.Join(errs...)
 }
 
 type logTarget struct {

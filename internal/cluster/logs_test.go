@@ -8,6 +8,24 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+func TestDefaultContainer(t *testing.T) {
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "web"}, {Name: "logger"}}}}
+	if got := DefaultContainer(pod); got != "web" {
+		t.Fatalf("no annotation: %q, want the first container", got)
+	}
+	pod.Annotations = map[string]string{DefaultContainerAnnotation: "logger"}
+	if got := DefaultContainer(pod); got != "logger" {
+		t.Fatalf("annotation: %q", got)
+	}
+	pod.Annotations[DefaultContainerAnnotation] = "gone"
+	if got := DefaultContainer(pod); got != "web" {
+		t.Fatalf("annotation naming no container: %q, want the first", got)
+	}
+	if got := DefaultContainer(&corev1.Pod{}); got != "" {
+		t.Fatalf("no containers: %q", got)
+	}
+}
+
 func TestTagLinesCopiesBatch(t *testing.T) {
 	batch := []string{"hello", "world"}
 	got := tagLines("web-0", "app", batch)

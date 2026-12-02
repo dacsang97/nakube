@@ -37,6 +37,7 @@ func (a *App) drawLogs(c *ui.Context, t *ui.Theme) {
 	filter := a.logFilter
 	title := a.logPod
 	loading := a.logLoading
+	list := a.logList
 	tgt := a.logTargetLocked()
 	a.mu.Unlock()
 	var containers []string
@@ -57,6 +58,7 @@ func (a *App) drawLogs(c *ui.Context, t *ui.Theme) {
 		Invalid: err != nil,
 		Loading: loading,
 		Lines:   lines,
+		List:    list,
 		OnBack:  a.backFromOverlay,
 		OnCopyAll: func() {
 			c.WriteClipboard(logText(all, tgt.selector != ""))
@@ -147,66 +149,42 @@ func (a *App) OpenFanoutLogs(namespace, selector, title string) {
 
 // restartLogs cancels the front tab's stream and starts one for its current
 // target and options. Lines from the cancelled stream are dropped by the
-// generation guard. A multi-container pod with no container chosen streams
-// nothing until the user picks one.
+// generation guard. A pod stream with no container chosen streams the pod's
+// default container (cluster.DefaultContainer), as kubectl and Lens do, so a
+// multi-container pod shows logs at once and the chooser marks the one shown.
 func (a *App) restartLogs() {
 	a.ensureTabs()
 	a.mu.Lock()
 	tgt := a.logTargetLocked()
 	a.mu.Unlock()
-	choose := tgt.selector == "" && tgt.container == "" && len(a.containerNames(tgt.namespace, tgt.pod)) > 1
+	if tgt.selector == "" && tgt.container == "" {
+		if pod := a.podFor(tgt.namespace, tgt.pod); pod != nil {
+			tgt.container = cluster.DefaultContainer(pod)
+		}
+	}
 
 	a.mu.Lock()
 	owner := a.active
 	if a.logCancel != nil {
 		a.logCancel()
-		a.logCancel = nil
 	}
 	a.logGen++
 	gen := a.logGen
-	a.logLines = nil
-	a.logLoading = !choose
-	a.logFollow = true
-	a.mode = "logs"
-	var ctx context.Context
-	if !choose {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(context.Background())
-		a.logCancel = cancel
+	if tgt.selector == "" {
+		a.logContainer = tgt.container
 	}
+	a.logLines = nil
+	a.logLoading = true
+	a.logFollow = true
+	a.logList = &ui.ListState{FollowEnd: true}
+	a.mode = "logs"
+	ctx, cancel := context.WithCancel(context.Background())
+	a.logCancel = cancel
 	a.stashLocked()
 	a.mu.Unlock()
 	a.invalidate()
-	if choose {
-		return
-	}
 	go func() {
-		var err error
-		if tgt.selector != "" {
-			err = a.session.FanoutLogs(ctx, tgt.namespace, tgt.selector, true, logTailLines, func(batch []cluster.LogLine) {
-				lines := make([]LogLine, len(batch))
-				for i, l := range batch {
-					pod := l.Pod
-					if l.Container != "" {
-						pod += "/" + l.Container
-					}
-					lines[i] = LogLine{Pod: pod, Text: l.Text}
-				}
-				a.appendLogs(owner, gen, lines)
-			})
-		} else {
-			opts := cluster.LogOptions{
-				Container: tgt.container, Follow: !tgt.previous, Previous: tgt.previous,
-				Timestamps: tgt.timestamps, TailLines: logTailLines, SinceSeconds: tgt.since,
-			}
-			err = a.session.StreamLogsWith(ctx, tgt.namespace, tgt.pod, opts, func(batch []string) {
-				lines := make([]LogLine, len(batch))
-				for i, text := range batch {
-					lines[i] = LogLine{Pod: tgt.pod, Text: text}
-				}
-				a.appendLogs(owner, gen, lines)
-			})
-		}
+		err := a.streamLogs(ctx, owner, gen, tgt)
 		a.mu.Lock()
 		if b := a.bodies[owner]; b != nil && b.logGen == gen {
 			b.logLoading = false
@@ -220,6 +198,51 @@ func (a *App) restartLogs() {
 			a.setErr(publicError(err))
 		}
 	}()
+}
+
+// streamLogs runs one stream of tab owner until it ends or ctx is
+// cancelled. A pod the watch has not folded yet has its default container
+// read from the API first, and the tab records it.
+func (a *App) streamLogs(ctx context.Context, owner string, gen int, tgt logTarget) error {
+	if tgt.selector != "" {
+		return a.session.FanoutLogs(ctx, tgt.namespace, tgt.selector, true, logTailLines, func(batch []cluster.LogLine) {
+			lines := make([]LogLine, len(batch))
+			for i, l := range batch {
+				pod := l.Pod
+				if l.Container != "" {
+					pod += "/" + l.Container
+				}
+				lines[i] = LogLine{Pod: pod, Text: l.Text}
+			}
+			a.appendLogs(owner, gen, lines)
+		})
+	}
+	if tgt.container == "" {
+		name, err := a.session.PodDefaultContainer(ctx, tgt.namespace, tgt.pod)
+		if err != nil {
+			return err
+		}
+		tgt.container = name
+		a.mu.Lock()
+		if b := a.bodies[owner]; b != nil && b.logGen == gen {
+			b.logContainer = name
+			if a.active == owner {
+				a.logContainer = name
+			}
+		}
+		a.mu.Unlock()
+	}
+	opts := cluster.LogOptions{
+		Container: tgt.container, Follow: !tgt.previous, Previous: tgt.previous,
+		Timestamps: tgt.timestamps, TailLines: logTailLines, SinceSeconds: tgt.since,
+	}
+	return a.session.StreamLogsWith(ctx, tgt.namespace, tgt.pod, opts, func(batch []string) {
+		lines := make([]LogLine, len(batch))
+		for i, text := range batch {
+			lines[i] = LogLine{Pod: tgt.pod, Text: text}
+		}
+		a.appendLogs(owner, gen, lines)
+	})
 }
 
 // appendLogs adds one batch to the tab that started the stream, unless a
@@ -288,42 +311,97 @@ func (a *App) saveLogs(name, text string) {
 }
 
 func (a *App) drawExec(c *ui.Context, t *ui.Theme) {
-	term.Draw(c, t, term.Page{Err: a.execErr, Term: a.execTerm, OnBack: a.backFromExec})
+	a.mu.Lock()
+	page := term.Page{
+		Err: a.execErr, Term: a.execTerm, OnBack: a.backFromExec,
+		Pod: a.execPod, Container: a.execContainer,
+	}
+	namespace := a.execNamespace
+	a.mu.Unlock()
+	page.Containers = a.containerNames(namespace, page.Pod)
+	page.OnContainer = func(name string) {
+		a.mu.Lock()
+		a.execContainer = name
+		a.mu.Unlock()
+		a.restartExec()
+	}
+	term.Draw(c, t, page)
 }
 
+// openExec opens a shell tab on a pod. container "" attaches to the pod's
+// default container (cluster.DefaultContainer), as kubectl exec and Lens
+// do; reopening the pod's tab keeps the container chosen in it.
 func (a *App) openExec(namespace, name, container string) {
 	a.openDetail("exec", "Pod", namespace, name, detailTitle("Shell", name, container))
+	a.ensureTabs()
+	a.mu.Lock()
+	if container == "" && a.execPod == name && a.execNamespace == namespace {
+		container = a.execContainer
+	}
+	a.execNamespace, a.execPod, a.execContainer = namespace, name, container
+	a.mu.Unlock()
+	a.restartExec()
+}
+
+// restartExec closes the front tab's shell and attaches a new one to its
+// pod's container, resolving the default container when none is set: from
+// the watched pod, else from the API. A connect that a newer restart
+// replaced is closed and dropped by the generation guard.
+func (a *App) restartExec() {
 	a.closeExec()
 	a.ensureTabs()
-	owner := a.active
 	a.mu.Lock()
-	b := a.bodies[owner]
-	if b == nil {
-		b = newTabBody()
-		a.bodies[owner] = b
-	}
-	b.mode = "exec"
-	b.execErr = ""
-	if a.active == owner {
-		a.mode = "exec"
-		a.execErr = ""
-	}
+	namespace, name, container := a.execNamespace, a.execPod, a.execContainer
 	a.mu.Unlock()
+	if container == "" {
+		if pod := a.podFor(namespace, name); pod != nil {
+			container = cluster.DefaultContainer(pod)
+		}
+	}
+	a.mu.Lock()
+	owner := a.active
+	a.execGen++
+	gen := a.execGen
+	a.execContainer = container
+	a.execErr = ""
+	a.mode = "exec"
+	a.stashLocked()
+	a.mu.Unlock()
+	a.invalidate()
 	go func() {
+		if container == "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			resolved, err := a.session.PodDefaultContainer(ctx, namespace, name)
+			cancel()
+			if err != nil {
+				a.noteExecErr(owner, gen, publicError(err))
+				return
+			}
+			container = resolved
+			a.mu.Lock()
+			if b := a.bodies[owner]; b != nil && b.execGen == gen {
+				b.execContainer = container
+				if a.active == owner {
+					a.execContainer = container
+				}
+			}
+			a.mu.Unlock()
+			a.invalidate()
+		}
 		conn, err := a.session.Exec(context.Background(), namespace, name, container, []string{"sh", "-c", "clear; (bash || ash || sh)"})
 		if err != nil {
-			a.noteExecErr(owner, publicError(err))
+			a.noteExecErr(owner, gen, publicError(err))
 			return
 		}
 		term, err := terminal.New(terminal.Options{Conn: conn})
 		if err != nil {
 			_ = conn.Close()
-			a.noteExecErr(owner, publicError(err))
+			a.noteExecErr(owner, gen, publicError(err))
 			return
 		}
 		a.mu.Lock()
 		b := a.bodies[owner]
-		if b == nil || b.mode != "exec" {
+		if b == nil || b.mode != "exec" || b.execGen != gen {
 			a.mu.Unlock()
 			term.Close()
 			_ = conn.Close()
@@ -349,11 +427,14 @@ func detailTitle(prefix, name, container string) string {
 	return prefix + ": " + name + " (" + container + ")"
 }
 
-func (a *App) noteExecErr(owner, msg string) {
+func (a *App) noteExecErr(owner string, gen int, msg string) {
 	a.mu.Lock()
-	if b := a.bodies[owner]; b != nil {
-		b.execErr = msg
+	b := a.bodies[owner]
+	if b == nil || b.execGen != gen {
+		a.mu.Unlock()
+		return
 	}
+	b.execErr = msg
 	if a.active == owner {
 		a.execErr = msg
 	}

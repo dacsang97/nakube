@@ -99,12 +99,21 @@ type App struct {
 	logGen       int
 	logLoading   bool
 	logCancel    context.CancelFunc
+	logList      *ui.ListState
 	execTerm     *terminal.Terminal
 	execConn     io.Closer
 	execErr      string
 	yaml         *yamlScreen
 	forwards     []*cluster.Forward
 	secretReveal bool
+
+	// The front tab's shell: its pod, the container it is attached to (""
+	// while the default is read), and a generation that drops a stale
+	// connect after a reattach.
+	execNamespace string
+	execPod       string
+	execContainer string
+	execGen       int
 
 	scaleTo       string
 	forwardLocal  string
@@ -582,7 +591,9 @@ func (a *App) view(c *ui.Context) {
 		})
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(editorCard(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
 			a.drawTabs(c, t)
-			ui.Column(c).Grow(1).MinWidth(0).FillWidth().Padding(12, 16).Gap(12).Children(func() {
+			// The page's read-only text selects and copies as in Lens; the
+			// controls on it keep their clicks (kit.Cell for table cells).
+			ui.Column(c).Grow(1).MinWidth(0).FillWidth().Padding(12, 16).Gap(12).Selectable().Children(func() {
 				if errText != "" {
 					ui.Text(c, errText).TextColor(t.Danger)
 				}

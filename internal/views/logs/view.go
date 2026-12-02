@@ -23,9 +23,14 @@ type Page struct {
 	Lines   []Line
 	OnBack  func()
 
+	// List is the lines' scroll state, kept by the shell for the life of
+	// one stream: the table starts at the newest line and stays on it while
+	// Follow is on, and stays where the user scrolled while it is off.
+	List *ui.ListState
+
 	// Containers and Container drive the container chooser, drawn when
-	// OnContainer is set and there is more than one container. Container ""
-	// means none chosen yet: no stream runs and the page asks for a choice.
+	// OnContainer is set and there is more than one container. Container
+	// is the one streaming; "" while the shell still resolves it.
 	Containers  []string
 	Container   string
 	OnContainer func(string)
@@ -48,11 +53,6 @@ type Page struct {
 var SincePresets = []int64{0, 60, 300, 3600, 86400}
 
 var sinceLabels = []string{"All", "1m", "5m", "1h", "1d"}
-
-// NeedsContainer reports whether the page waits for a container choice.
-func (p Page) NeedsContainer() bool {
-	return p.OnContainer != nil && len(p.Containers) > 1 && p.Container == ""
-}
 
 func (p Page) hasOptions() bool {
 	return p.OnPrevious != nil || p.OnTimestamps != nil || p.OnSince != nil || p.OnCopyAll != nil || p.OnSave != nil
@@ -124,14 +124,13 @@ func Draw(c *ui.Context, t *ui.Theme, page Page) {
 		}
 		if ui.Button(c, label).Clicked() && page.Follow != nil {
 			*page.Follow = !*page.Follow
+			if *page.Follow {
+				page.List.ScrollToEnd()
+			}
 		}
 	})
 	drawContainers(c, page)
 	drawOptions(c, page)
-	if page.NeedsContainer() {
-		ui.Text(c, "Choose a container to stream its logs").TextColor(t.TextMuted)
-		return
-	}
 	if page.Invalid {
 		ui.Text(c, "Invalid regex").TextColor(t.Danger)
 		return
@@ -144,18 +143,7 @@ func Draw(c *ui.Context, t *ui.Theme, page Page) {
 		ui.Text(c, "No log lines").TextColor(t.TextMuted)
 		return
 	}
-	follow := page.Follow != nil && *page.Follow
-	ui.Table(c, &ui.ListState{FollowEnd: follow}, []ui.TableColumn{
-		{Title: "Pod", Width: 140},
-		{Title: "Line"},
-	}, len(page.Lines), func(row, col int) {
-		line := page.Lines[row]
-		text := line.Pod
-		if col == 1 {
-			text = line.Text
-		}
-		ui.Text(c, text).TextColor(line.Color)
-	}).Fill()
+	drawLines(c, t, page)
 }
 
 func logSkeleton(c *ui.Context, t *ui.Theme) {

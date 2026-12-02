@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/dacsang97/nakube/internal/cluster"
 )
 
 func logsTester(a *App) *ui.Tester {
@@ -116,41 +118,41 @@ func TestLogBufferIsBounded(t *testing.T) {
 	}
 }
 
-func TestMultiContainerPodWaitsForChoice(t *testing.T) {
+// TestMultiContainerPodStreamsDefaultContainer: a pod's logs open on the
+// container kubectl's default-container annotation names, the chooser
+// switches it, and opening the pod again keeps the choice.
+func TestMultiContainerPodStreamsDefaultContainer(t *testing.T) {
 	a := isolatedApp(t)
-	a.pods["shop/web-0"] = twoContainerPod("shop", "web-0")
+	pod := twoContainerPod("shop", "web-0")
+	pod.Annotations = map[string]string{cluster.DefaultContainerAnnotation: "sidecar"}
+	a.pods["shop/web-0"] = pod
 	a.openLogs("shop", "web-0", "")
 	a.mu.Lock()
-	streaming := a.logCancel != nil || a.logLoading
-	gen := a.logGen
+	container, streaming, gen := a.logContainer, a.logCancel != nil, a.logGen
 	a.mu.Unlock()
-	if streaming {
-		t.Fatal("a multi-container pod streamed before a container was chosen")
+	if container != "sidecar" || !streaming {
+		t.Fatalf("container=%q streaming=%v", container, streaming)
 	}
+	waitErr(t, a) // a session with no context fails the stream fast
 	tt := logsTester(a)
-	if !tt.HasText("Choose a container to stream its logs") {
-		t.Fatalf("no chooser: %v", tt.Texts())
+	if !tt.HasText("● sidecar") {
+		t.Fatalf("chooser does not mark the default container: %v", tt.Texts())
 	}
-	if err := tt.Click("sidecar"); err != nil {
+	if err := tt.Click("app"); err != nil {
 		t.Fatal(err)
 	}
 	a.mu.Lock()
 	container, newGen := a.logContainer, a.logGen
 	a.mu.Unlock()
-	if container != "sidecar" || newGen <= gen {
+	if container != "app" || newGen <= gen {
 		t.Fatalf("container=%q gen %d→%d", container, gen, newGen)
-	}
-	waitErr(t, a)
-	tt.Frame()
-	if tt.HasText("Choose a container to stream its logs") {
-		t.Fatal("chooser still shown after a choice")
 	}
 
 	// Opening the same pod again from the row keeps the chosen container.
 	a.openLogs("shop", "web-0", "")
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.logContainer != "sidecar" {
+	if a.logContainer != "app" {
 		t.Fatalf("reopen dropped the chosen container: %q", a.logContainer)
 	}
 }

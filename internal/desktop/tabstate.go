@@ -30,10 +30,16 @@ type tabBody struct {
 	logGen     int
 	logLoading bool
 	logCancel  context.CancelFunc
+	logList    *ui.ListState
 	execTerm   *terminal.Terminal
 	execConn   io.Closer
 	execErr    string
 	yaml       *yamlScreen
+
+	execNamespace string
+	execPod       string
+	execContainer string
+	execGen       int
 
 	scaleTo       string
 	forwardLocal  string
@@ -227,9 +233,14 @@ func saveInto(a *App, b *tabBody) {
 	b.logGen = a.logGen
 	b.logLoading = a.logLoading
 	b.logCancel = a.logCancel
+	b.logList = a.logList
 	b.execTerm = a.execTerm
 	b.execConn = a.execConn
 	b.execErr = a.execErr
+	b.execNamespace = a.execNamespace
+	b.execPod = a.execPod
+	b.execContainer = a.execContainer
+	b.execGen = a.execGen
 	b.yaml = a.yaml
 	b.scaleTo = a.scaleTo
 	b.forwardLocal = a.forwardLocal
@@ -313,9 +324,14 @@ func loadFrom(a *App, b *tabBody) {
 	a.logGen = b.logGen
 	a.logLoading = b.logLoading
 	a.logCancel = b.logCancel
+	a.logList = b.logList
 	a.execTerm = b.execTerm
 	a.execConn = b.execConn
 	a.execErr = b.execErr
+	a.execNamespace = b.execNamespace
+	a.execPod = b.execPod
+	a.execContainer = b.execContainer
+	a.execGen = b.execGen
 	a.yaml = b.yaml
 	a.scaleTo = b.scaleTo
 	a.forwardLocal = b.forwardLocal
