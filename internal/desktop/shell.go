@@ -8,6 +8,7 @@ import (
 	lucide "github.com/opengoui/icons/name"
 
 	kit "github.com/dacsang97/nakube/internal/ui"
+	"github.com/dacsang97/nakube/internal/views/resource"
 )
 
 // shellDetailPanel is what an Argo screen offers the detail card: draw
@@ -135,31 +136,36 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 		ui.Row(c).Height(sideTitleH).Shrink(0).Padding(0, 8, 0, 12).Gap(4).AlignItems(ui.Center).Background(tabInactive(t)).Label("Detail panel header").Children(func() {
 			ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, panel.title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0).Tooltip(panel.title)
-				copyKey := panel.label + "\x00" + panel.title + "\x00" + panel.copyText
-				copyLabel, copyIcon := "Copy name", lucide.Copy
-				if a.detailCopiedKey == copyKey && c.Now().Before(a.detailCopiedUntil) {
-					copyLabel, copyIcon = "Copied", lucide.Check
-				}
-				copyButton := panelHeaderButton(c, t, copyLabel, copyIcon, false)
-				if copyButton.Clicked() {
-					c.WriteClipboard(panel.copyText)
-					a.detailCopiedKey = copyKey
-					a.detailCopiedUntil = c.Now().Add(2 * time.Second)
-					c.After(2 * time.Second)
-				}
 			})
-			if panel.onEdit != nil && panelHeaderButton(c, t, "Edit", lucide.Pencil, false).Clicked() {
-				panel.onEdit()
-			}
-			if panel.onRemove != nil && panelHeaderButton(c, t, "Remove", lucide.Trash, true).Clicked() {
-				panel.onRemove()
-			}
-			if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
-				a.row = -1
-				a.listKey = ""
-				a.detailPanel = nil
-				a.detailPanelOpen = false
-			}
+			// The drawer's grammar (resource.ActionBar): Edit, the destructive
+			// Remove, then Copy and Close, the groups set apart.
+			ui.Row(c).Gap(resource.WideGap).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if panel.onEdit != nil && panelHeaderButton(c, t, "Edit", lucide.Pencil, false).Clicked() {
+					panel.onEdit()
+				}
+				if panel.onRemove != nil && panelHeaderButton(c, t, "Remove", lucide.Trash, true).Clicked() {
+					panel.onRemove()
+				}
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					copyKey := panel.label + "\x00" + panel.title + "\x00" + panel.copyText
+					copyLabel, copyIcon := "Copy name", lucide.Copy
+					if a.detailCopiedKey == copyKey && c.Now().Before(a.detailCopiedUntil) {
+						copyLabel, copyIcon = "Copied", lucide.Check
+					}
+					if panelHeaderButton(c, t, copyLabel, copyIcon, false).Clicked() {
+						c.WriteClipboard(panel.copyText)
+						a.detailCopiedKey = copyKey
+						a.detailCopiedUntil = c.Now().Add(2 * time.Second)
+						c.After(2 * time.Second)
+					}
+					if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
+						a.row = -1
+						a.listKey = ""
+						a.detailPanel = nil
+						a.detailPanelOpen = false
+					}
+				})
+			})
 		})
 		pad := kit.SectionPadding(density)
 		ui.Scroll(c).Grow(1).FillHeight().Label("Detail panel sections").Children(func() {

@@ -38,11 +38,16 @@ func TestEveryActionHasALabelAndABranch(t *testing.T) {
 }
 
 func TestKindsGetTheirLensActions(t *testing.T) {
+	// One order for every kind: look, change in the cluster, edit, destroy.
 	cases := map[string][]string{
-		"Node":    {"yaml", "cordon", "uncordon", "drain"},
-		"CronJob": {"logs", "trigger", "suspend", "resume", "yaml", "delete"},
-		"Job":     {"yaml", "logs", "delete"},
-		"Pod":     {"logs", "exec", "yaml", "forward", "evict", "delete"},
+		"Node":        {"cordon", "uncordon", "drain", "yaml"},
+		"CronJob":     {"logs", "trigger", "suspend", "resume", "yaml", "delete"},
+		"Job":         {"logs", "yaml", "delete"},
+		"Pod":         {"logs", "exec", "forward", "yaml", "evict", "delete"},
+		"Deployment":  {"logs", "scale", "restart", "yaml", "delete"},
+		"Application": {"sync", "rollback", "yaml", "delete"},
+		"ConfigMap":   {"yaml", "delete"},
+		"Release":     {"upgrade", "uninstall"},
 	}
 	for kind, want := range cases {
 		if got := resource.Actions(kind); !slices.Equal(got, want) {

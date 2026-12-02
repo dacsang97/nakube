@@ -231,15 +231,19 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 				}
 				title := navTitle(id)
 				ui.Text(c, title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0).Tooltip(title).Padding(0, 0, 0, 4)
-				if panelHeaderButton(c, t, "Copy name", lucide.Copy, false).Clicked() {
-					c.WriteClipboard(id.Name)
-				}
 			})
-			ui.Row(c).Gap(2).AlignItems(ui.Center).MinWidth(0).Children(func() {
+			// The object's actions in their groups (resource.ActionBar), then
+			// the utilities: Copy, and Close at the far right.
+			ui.Row(c).Gap(resource.WideGap).AlignItems(ui.Center).MinWidth(0).Children(func() {
 				resource.ActionBar(c, t, a.detailList(row), 0)
-				if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
-					a.navClear()
-				}
+				ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+					if panelHeaderButton(c, t, "Copy name", lucide.Copy, false).Clicked() {
+						c.WriteClipboard(id.Name)
+					}
+					if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
+						a.navClear()
+					}
+				})
 			})
 		})
 		pad := kit.SectionPadding(d)

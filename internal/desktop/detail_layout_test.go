@@ -16,6 +16,7 @@ import (
 
 	"github.com/dacsang97/nakube/internal/cluster"
 	kit "github.com/dacsang97/nakube/internal/ui"
+	"github.com/dacsang97/nakube/internal/views/resource"
 )
 
 const longContainer = "istio-proxy-sidecar-with-a-very-long-container-name-v2"
@@ -506,4 +507,44 @@ func TestDrawerHeaderHasNoDescribeOrForceDelete(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Every drawer header reads left to right: look (Logs, Exec), change in
+// the cluster, Edit, the destructive actions set further apart, then Copy
+// and Close at the far right, all on one line at the default width.
+func TestDrawerHeaderActionOrder(t *testing.T) {
+	a, tt := podDetailApp(t, 0, 1568, 882)
+	assertOrder := func(kind string, labels []string, groupStarts map[string]float32) {
+		t.Helper()
+		var prev ui.Rect
+		for i, label := range labels {
+			r := mustFind(t, tt, label)
+			if i > 0 {
+				if mid := r.Y + r.H/2; mid < prev.Y+prev.H/2-0.5 || mid > prev.Y+prev.H/2+0.5 {
+					t.Fatalf("%s: %q at %v is not on the line of %q at %v", kind, label, r, labels[i-1], prev)
+				}
+				gap := r.X - (prev.X + prev.W)
+				want, starts := groupStarts[label]
+				switch {
+				case gap <= 0:
+					t.Fatalf("%s: %q (%v) is not right of %q (%v)", kind, label, r, labels[i-1], prev)
+				case starts && gap < want:
+					t.Fatalf("%s: %q starts a group %vpx after %q, want ≥ %v", kind, label, gap, labels[i-1], want)
+				case !starts && gap >= resource.GroupGap:
+					t.Fatalf("%s: %q is %vpx from %q, set apart though in its group", kind, label, gap, labels[i-1])
+				}
+			}
+			prev = r
+		}
+	}
+	assertOrder("Pod",
+		[]string{"Logs", "Exec", "Forward", "Edit", "Evict", "Delete", "Copy name", "Close details"},
+		map[string]float32{"Forward": resource.GroupGap, "Edit": resource.GroupGap, "Evict": resource.WideGap, "Copy name": resource.WideGap})
+
+	a.pushResource(mustIdentity("Deployment", "prod", "web"))
+	tt.Frame()
+	mustFind(t, tt, "Deployment: web")
+	assertOrder("Deployment",
+		[]string{"Logs", "Scale", "Restart", "Edit", "Delete", "Copy name", "Close details"},
+		map[string]float32{"Scale": resource.GroupGap, "Edit": resource.GroupGap, "Delete": resource.WideGap, "Copy name": resource.WideGap})
 }

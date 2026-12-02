@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -147,34 +148,37 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 	return kit.Selection{Index: index, Valid: valid, Changed: table.Changed(), Submitted: activated || table.Submitted()}
 }
 
-// ActionBar paints every allowed action of the row's kind as one wrapping
-// row of icon buttons for the details drawer's header, as Lens's top-right
-// icons: the body actions, then Edit (the "yaml" action) and the remove
-// action. The label is each icon's tooltip; destructive ones are red. It
-// draws nothing when no action is allowed.
+// ActionBar paints every allowed action of the row's kind for the details
+// drawer's header, as Lens's top-right icons, in Actions' order and its
+// groups: inspect (Logs, Exec), change in the cluster, Edit (the "yaml"
+// action), then the destructive ones in red. GroupGap separates the
+// groups, WideGap the destructive one. The label is each icon's tooltip.
+// It draws nothing when no action is allowed.
 func ActionBar(c *ui.Context, t *ui.Theme, list List, index int) {
 	if index < 0 || index >= len(list.Rows) {
 		return
 	}
-	kind := list.Rows[index].Kind
-	edit, remove := HeaderActions(kind)
-	names := Allowed(BodyActions(kind), list.Allow)
-	for _, action := range []string{edit, remove} {
-		if action != "" && (list.Allow == nil || list.Allow(action)) {
-			names = append(names, action)
-		}
-	}
+	names := Allowed(Actions(list.Rows[index].Kind), list.Allow)
 	if len(names) == 0 {
 		return
 	}
-	kit.ActionGrid(c).Label("Actions").Children(func() {
-		for _, action := range names {
+	const gap = 4
+	ui.Row(c).Gap(gap).Wrap().AlignItems(ui.Center).MinWidth(0).Label("Actions").Children(func() {
+		for i, action := range names {
+			if i > 0 && actionGroup(action) != actionGroup(names[i-1]) {
+				// The row's gap sits on both sides of the spacer.
+				space := GroupGap
+				if actionGroup(action) == groupDestroy {
+					space = WideGap
+				}
+				ui.Box(c).Width(space - 2*gap).Height(1).Shrink(0)
+			}
 			var icon *ui.SVG
 			if list.Icons != nil {
 				icon = list.Icons(ActionIcon(action))
 			}
 			label := actionLabel(action)
-			if action == edit {
+			if action == "yaml" {
 				label = "Edit"
 			}
 			if kit.ActionButton(c, t, icon, label, Destructive(action), false).Clicked() && list.OnAction != nil {
@@ -287,36 +291,78 @@ func Destructive(action string) bool {
 	}
 }
 
-// Actions lists the action ids for a kind. Helm releases and port-forwards
-// are not API objects, so they have no YAML or delete.
+// GroupGap separates the groups of a header's actions; WideGap sets the
+// destructive group, and the utilities after it, further apart.
+const (
+	GroupGap float32 = 12
+	WideGap  float32 = 16
+)
+
+// The groups of actionOrder, left to right.
+const (
+	groupInspect = iota
+	groupMutate
+	groupEdit
+	groupDestroy
+)
+
+// actionOrder is the one order every kind's actions take, Lens's: look
+// (logs, exec), change in the cluster, edit, then destroy.
+var actionOrder = []string{
+	"logs", "exec",
+	"forward", "scale", "restart", "trigger", "suspend", "resume", "cordon", "uncordon", "drain", "sync", "rollback", "upgrade", "stop",
+	"yaml",
+	"evict", "delete", "uninstall",
+}
+
+func actionGroup(action string) int {
+	switch action {
+	case "logs", "exec":
+		return groupInspect
+	case "yaml":
+		return groupEdit
+	case "evict", "delete", "uninstall":
+		return groupDestroy
+	default:
+		return groupMutate
+	}
+}
+
+// Actions lists the action ids for a kind in actionOrder. Helm releases
+// and port-forwards are not API objects, so they have no YAML or delete.
 func Actions(kind string) []string {
+	var names []string
 	switch kind {
 	case "Pod":
-		return []string{"logs", "exec", "yaml", "forward", "evict", "delete"}
+		names = []string{"logs", "exec", "yaml", "forward", "evict", "delete"}
 	case "Deployment", "StatefulSet", "ReplicaSet":
-		return []string{"yaml", "logs", "scale", "restart", "delete"}
+		names = []string{"yaml", "logs", "scale", "restart", "delete"}
 	case "DaemonSet":
-		return []string{"yaml", "logs", "restart", "delete"}
+		names = []string{"yaml", "logs", "restart", "delete"}
 	case "Job":
-		return []string{"yaml", "logs", "delete"}
+		names = []string{"yaml", "logs", "delete"}
 	case "CronJob":
-		return []string{"logs", "trigger", "suspend", "resume", "yaml", "delete"}
+		names = []string{"logs", "trigger", "suspend", "resume", "yaml", "delete"}
 	case "Node":
-		return []string{"yaml", "cordon", "uncordon", "drain"}
+		names = []string{"yaml", "cordon", "uncordon", "drain"}
 	case "Service":
-		return []string{"yaml", "forward", "delete"}
+		names = []string{"yaml", "forward", "delete"}
 	case "Application":
-		return []string{"sync", "rollback", "yaml", "delete"}
+		names = []string{"sync", "rollback", "yaml", "delete"}
 	case "Release":
 		// Rollback lives in the Helm history panel.
-		return []string{"upgrade", "uninstall"}
+		names = []string{"upgrade", "uninstall"}
 	case "Forward":
-		return []string{"stop"}
+		names = []string{"stop"}
 	case "":
 		return nil
 	default:
-		return []string{"yaml", "delete"}
+		names = []string{"yaml", "delete"}
 	}
+	slices.SortStableFunc(names, func(a, b string) int {
+		return slices.Index(actionOrder, a) - slices.Index(actionOrder, b)
+	})
+	return names
 }
 
 var actionLabels = map[string]string{
