@@ -15,5 +15,6 @@ DerivedData/
 /dist/
 
 # local planning notes and test harness
-plans/
+plans/*
+!plans/journals/
 scripts/orbstack-test.sh
