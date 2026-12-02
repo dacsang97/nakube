@@ -13,3 +13,7 @@ DerivedData/
 
 .DS_Store
 /dist/
+
+# local planning notes and test harness
+plans/
+scripts/orbstack-test.sh
