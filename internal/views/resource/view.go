@@ -181,7 +181,11 @@ func ActionBar(c *ui.Context, t *ui.Theme, list List, index int) {
 			if action == "yaml" {
 				label = "Edit"
 			}
-			if kit.ActionButton(c, t, icon, label, Destructive(action), false).Clicked() && list.OnAction != nil {
+			b := kit.ActionButton(c, t, icon, label, Destructive(action), false)
+			if tip, ok := actionTips[action]; ok {
+				b.Tooltip(tip)
+			}
+			if b.Clicked() && list.OnAction != nil {
 				list.OnAction(index, action)
 			}
 		}
@@ -391,6 +395,13 @@ var actionLabels = map[string]string{
 func Label(action string) (string, bool) {
 	label, ok := actionLabels[action]
 	return label, ok
+}
+
+// actionTips explain, on hover, the actions whose names alone say little.
+var actionTips = map[string]string{
+	"cordon":   "Cordon: mark node unschedulable — new pods won't be scheduled here",
+	"uncordon": "Uncordon: mark node schedulable — new pods may be scheduled here again",
+	"drain":    "Drain: cordon the node and evict its pods",
 }
 
 func actionLabel(action string) string {

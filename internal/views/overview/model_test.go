@@ -181,3 +181,13 @@ func warning(ns, kind, name, reason, message string, when time.Time) *corev1.Eve
 		InvolvedObject: corev1.ObjectReference{Kind: kind, Name: name, Namespace: ns},
 	}
 }
+
+func TestFromListsCordonedNodes(t *testing.T) {
+	held := node("held", true, false, "1000m", "1Gi", "8")
+	held.Spec.Unschedulable = true
+	nodes := map[string]*corev1.Node{"held": held, "ok": node("ok", true, false, "1000m", "1Gi", "8")}
+	s := From(nodes, nil, nil, cluster.Usage{}, nil, time.Now())
+	if len(s.Cordoned) != 1 || s.Cordoned[0] != "held" || s.NodesReady != 2 {
+		t.Fatalf("cordoned %v, ready %d", s.Cordoned, s.NodesReady)
+	}
+}

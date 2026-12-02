@@ -2,10 +2,14 @@ package ui
 
 import "github.com/egoist/mygo/ui"
 
-// Chip is one short label. Tone colors it; None stays quiet.
+// Chip is one short label. Tone colors it; None stays quiet. Icon, a
+// Lucide name, leads the text in the same color; Tip explains the chip on
+// hover.
 type Chip struct {
 	Text string
 	Tone Tone
+	Icon string
+	Tip  string
 }
 
 // Chips draws labels on one clipped line. An empty list is an em dash,
@@ -26,7 +30,19 @@ func Chips(c *ui.Context, t *ui.Theme, chips []Chip, on bool) {
 				tone = ToneMuted
 			}
 			fill, ink := chipFace(t, tone, on)
-			e := ui.Text(c, text).FontSize(11).NoWrap().TextColor(ink).Padding(1, 6).Radius(8).Background(fill)
+			var e ui.Element
+			if chip.Icon == "" {
+				e = ui.Text(c, text).FontSize(11).NoWrap().TextColor(ink).Padding(1, 6).Radius(8).Background(fill)
+			} else {
+				e = ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Padding(1, 6, 1, 5).Radius(8).Background(fill)
+				e.Children(func() {
+					ui.Icon(c, Icon(chip.Icon)).Size(11, 11).Shrink(0).TextColor(ink)
+					ui.Text(c, text).FontSize(11).NoWrap().TextColor(ink)
+				})
+			}
+			if chip.Tip != "" {
+				e.Tooltip(chip.Tip)
+			}
 			if on && t != nil {
 				e.Border(1, tone.Color(t))
 			}

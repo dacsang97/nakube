@@ -256,7 +256,7 @@ func (a *App) detailList(row listRow) resource.List {
 	return resource.List{
 		Rows:  []resource.Row{{Kind: row.Identity.Kind, Name: row.Name}},
 		Icons: kit.Icon,
-		Allow: func(action string) bool { return a.actionAllowed(row, action) },
+		Allow: func(action string) bool { return a.actionApplies(row.Identity, action) && a.actionAllowed(row, action) },
 		OnAction: func(_ int, action string) {
 			switch action {
 			case "upgrade":
@@ -270,6 +270,25 @@ func (a *App) detailList(row listRow) resource.List {
 			a.runAction(row, action)
 		},
 	}
+}
+
+// actionApplies drops an action the object's state makes moot: a cordoned
+// node offers Uncordon, not Cordon, and a schedulable node the reverse.
+func (a *App) actionApplies(id cluster.Identity, action string) bool {
+	if id.Kind != "Node" || (action != "cordon" && action != "uncordon") {
+		return true
+	}
+	cordoned := a.nodeCordoned(id.Name)
+	return cordoned == (action == "uncordon")
+}
+
+// nodeCordoned reports the watched node's spec.unschedulable; an unknown
+// node is not cordoned.
+func (a *App) nodeCordoned(name string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := a.nodes[name]
+	return n != nil && n.Spec.Unschedulable
 }
 
 // firstPort is the port a Forward from the header uses: a pod's first
@@ -540,7 +559,11 @@ func (a *App) podProps(pod *corev1.Pod, now time.Time) []kit.Prop {
 		kit.Prop{Key: "Status", Value: status, Tone: statusTone(status)},
 	)
 	if pod.Spec.NodeName != "" {
-		props = append(props, a.linkProp("Node", "", mustIdentity("Node", "", pod.Spec.NodeName)))
+		node := a.linkProp("Node", "", mustIdentity("Node", "", pod.Spec.NodeName))
+		if a.nodeCordoned(pod.Spec.NodeName) {
+			node.After = func(c *ui.Context, t *ui.Theme) { kit.Chips(c, t, []kit.Chip{nodes.CordonedBadge}, false) }
+		}
+		props = append(props, node)
 	} else {
 		props = append(props, kit.Prop{Key: "Node"})
 	}
@@ -739,6 +762,9 @@ func (a *App) drawPodsSection(c *ui.Context, t *ui.Theme, id cluster.Identity) {
 		return
 	}
 	kit.Heading(c, t, "Pods")
+	if id.Kind == "Node" && a.nodeCordoned(id.Name) {
+		kit.Chips(c, t, []kit.Chip{nodes.CordonedBadge}, false)
+	}
 	if len(pods) == 0 {
 		ui.Text(c, "None").TextColor(t.TextMuted)
 		return

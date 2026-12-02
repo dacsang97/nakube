@@ -1,11 +1,13 @@
 package overview
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	kit "github.com/dacsang97/nakube/internal/ui"
+	nodeview "github.com/dacsang97/nakube/internal/views/nodes"
 )
 
 // Wait says which readings have not arrived. A nil pointer is a settled screen.
@@ -137,6 +139,12 @@ func countLine(c *ui.Context, t *ui.Theme, snap Snapshot, contextName string, no
 		if !nodes && len(snap.NotReady) > 0 {
 			ui.Text(c, "·").TextColor(t.TextMuted)
 			ui.Text(c, snap.NotReady[0]+" not ready").TextColor(t.TextMuted)
+		}
+		if !nodes && len(snap.Cordoned) > 0 {
+			badge := nodeview.CordonedBadge
+			badge.Text = itoa(len(snap.Cordoned)) + " cordoned"
+			badge.Tip = strings.Join(snap.Cordoned, ", ") + ": new pods won't be scheduled there"
+			kit.Chips(c, t, []kit.Chip{badge}, false)
 		}
 	})
 }

@@ -1,6 +1,7 @@
 package nodes
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -69,9 +70,28 @@ func TestNotReadyFilterAndCordon(t *testing.T) {
 	if len(page.Rows) != 1 || page.Rows[0].Name != "bad" || page.Total != 3 {
 		t.Fatalf("filter %+v", names(page))
 	}
-	held := Build([]*corev1.Node{cordoned}, nil, "sched", All, ColName, false, now)
-	if len(held.Rows) != 1 || held.Rows[0].Conditions[0].Text != "SchedulingDisabled" {
-		t.Fatalf("cordon %+v", held.Rows)
+	held := Build([]*corev1.Node{bad, cordoned, readyNode("ok", now)}, nil, "", Cordoned, ColName, false, now)
+	if len(held.Rows) != 1 || held.Rows[0].Name != "hold" || !held.Rows[0].Cordoned {
+		t.Fatalf("cordoned filter %v", names(held))
+	}
+	if found := Build([]*corev1.Node{cordoned}, nil, "cordoned", All, ColName, false, now); len(found.Rows) != 1 {
+		t.Fatal("search for cordoned misses the node")
+	}
+	row := held.Rows[0]
+	want := []kit.Chip{{Text: "Ready", Tone: kit.ToneOK}, CordonedBadge}
+	if !slices.Equal(row.Badges, want) {
+		t.Fatalf("badges %+v, want %+v", row.Badges, want)
+	}
+	// The cordon is a badge, not a condition; Conditions keep Ready.
+	if len(row.Conditions) != 1 || row.Conditions[0].Text != "Ready" {
+		t.Fatalf("conditions %+v", row.Conditions)
+	}
+	if f := row.Detail.Facts[1]; f.Label != "Schedulable" || f.Value != "No (cordoned)" || f.Tone != kit.ToneWarn {
+		t.Fatalf("schedulable fact %+v", f)
+	}
+	ok := Build([]*corev1.Node{readyNode("ok", now)}, nil, "", All, ColName, false, now).Rows[0]
+	if f := ok.Detail.Facts[1]; f.Value != "Yes" || f.Tone != kit.ToneOK || len(ok.Badges) != 1 {
+		t.Fatalf("schedulable node: fact %+v badges %+v", f, ok.Badges)
 	}
 }
 
