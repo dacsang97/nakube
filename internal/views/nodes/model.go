@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,7 +175,7 @@ func rowFrom(node *corev1.Node, sample Sample, known bool, now time.Time) Row {
 		cordon = "Cordoned unschedulable"
 	}
 	row.search = strings.Join([]string{
-		row.Name, row.Status, cordon, row.Roles, row.Version, row.condText, strings.Join(taints, " "),
+		row.Name, StatusText(node), cordon, row.Roles, row.Version, row.condText, strings.Join(taints, " "),
 		strings.Join(addresses(node), " "),
 	}, " ")
 	row.Detail = detail(node, row, conds, taints)
@@ -186,8 +187,12 @@ func detail(node *corev1.Node, row Row, conds []cond, taints []string) kit.Detai
 	if row.Cordoned {
 		schedulable = kit.Fact{Label: "Schedulable", Value: "No (cordoned)", Tone: kit.ToneWarn}
 	}
+	statusTone := row.StatusTone
+	if row.Cordoned && statusTone == kit.ToneOK {
+		statusTone = kit.ToneWarn
+	}
 	facts := []kit.Fact{
-		{Label: "Status", Value: row.Status, Tone: row.StatusTone},
+		{Label: "Status", Value: StatusText(node), Tone: statusTone},
 		schedulable,
 		{Label: "Roles", Value: row.Roles},
 		{Label: "Age", Value: row.Age},
@@ -270,8 +275,21 @@ type cond struct {
 	Tone          kit.Tone
 }
 
-// activeConditions are the node's true conditions, Ready first. The cordon
-// is not one: spec.unschedulable shows as CordonedBadge beside the status.
+// schedulingDisabled is the condition kubectl adds for a cordoned node.
+const schedulingDisabled = "SchedulingDisabled"
+
+// StatusText is the node's status as kubectl prints it: its readiness,
+// then ",SchedulingDisabled" for a cordoned node ("Ready,SchedulingDisabled").
+func StatusText(node *corev1.Node) string {
+	status, _ := nodeStatus(node)
+	if node.Spec.Unschedulable {
+		return status + "," + schedulingDisabled
+	}
+	return status
+}
+
+// activeConditions are the node's true conditions, Ready first, then
+// SchedulingDisabled for a cordoned node, as kubectl lists them.
 func activeConditions(node *corev1.Node) []cond {
 	var out []cond
 	items := append([]corev1.NodeCondition(nil), node.Status.Conditions...)
@@ -289,6 +307,13 @@ func activeConditions(node *corev1.Node) []cond {
 			continue
 		}
 		out = append(out, cond{Type: string(item.Type), Message: item.Message, Tone: conditionTone(string(item.Type))})
+	}
+	if node.Spec.Unschedulable {
+		at := 0
+		if len(out) > 0 && out[0].Type == string(corev1.NodeReady) {
+			at = 1
+		}
+		out = slices.Insert(out, at, cond{Type: schedulingDisabled, Tone: kit.ToneWarn})
 	}
 	return out
 }
@@ -310,6 +335,9 @@ func condChips(conds []cond) []kit.Chip {
 	out := make([]kit.Chip, len(conds))
 	for i, item := range conds {
 		out[i] = kit.Chip{Text: item.Type, Tone: item.Tone}
+		if item.Type == schedulingDisabled {
+			out[i].Tip = CordonedTip
+		}
 	}
 	return out
 }

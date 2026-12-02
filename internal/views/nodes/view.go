@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	colStatus = iota
-	colName
+	colName = iota
+	colStatus
 	colRoles
 	colCPU
 	colMemory
@@ -42,17 +42,20 @@ func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, sta
 	})
 }
 
+// columns lead with the node's identity and state, pinned so they show
+// however far the table scrolls sideways. The rest share the room down to
+// widths that fit a single node's row in an 860px pane.
 func columns() []kit.Column {
 	return []kit.Column{
-		{ID: ColStatus, Title: "Status", Width: 168, Sortable: true},
-		{ID: ColName, Title: "Name", MinWidth: 140, Sortable: true},
-		{ID: ColRoles, Title: "Roles", Width: 120, Sortable: true},
-		{ID: ColCPU, Title: "CPU", Width: 96, Sortable: true},
-		{ID: ColMemory, Title: "Memory", Width: 96, Sortable: true},
-		{ID: ColVersion, Title: "Version", Width: 88, Sortable: true},
-		{ID: ColConditions, Title: "Conditions", Width: 160, Sortable: true},
-		{ID: ColTaints, Title: "Taints", Width: 64, Align: ui.End, Sortable: true},
-		{ID: ColAge, Title: "Age", Width: 56, Align: ui.End, Sortable: true},
+		{ID: ColName, Title: "Name", Width: 136, Sortable: true, Pinned: true},
+		{ID: ColStatus, Title: "Status", Width: 152, Sortable: true, Pinned: true},
+		{ID: ColRoles, Title: "Roles", MinWidth: 64, Sortable: true},
+		{ID: ColCPU, Title: "CPU", MinWidth: 56, Sortable: true},
+		{ID: ColMemory, Title: "Memory", MinWidth: 56, Sortable: true},
+		{ID: ColVersion, Title: "Version", MinWidth: 56, Sortable: true},
+		{ID: ColConditions, Title: "Conditions", MinWidth: 184, Sortable: true},
+		{ID: ColTaints, Title: "Taints", Width: 60, Align: ui.End, Sortable: true},
+		{ID: ColAge, Title: "Age", Width: 52, Align: ui.End, Sortable: true},
 	}
 }
 

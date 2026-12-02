@@ -141,3 +141,77 @@ func countText(tt *ui.Tester, s string) int {
 	}
 	return n
 }
+
+// Name and Status stay at the table's left edge, header and rows, however
+// far the other columns scroll; a press on a pinned cell still chooses its
+// row. At 860px a node's row fits without scrolling at all.
+func TestNameAndStatusStayPinnedWhileScrolling(t *testing.T) {
+	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	held := readyNode("b-held", now)
+	held.Spec.Unschedulable = true
+	page := Build([]*corev1.Node{readyNode("a-ok", now), held}, nil, "", All, ColName, false, now)
+	query, filter, selected := "", All, -1
+	draw := func(c *ui.Context) {
+		Draw(c, c.Theme(), page, &query, &filter, &ui.ListState{Selected: &selected, Sort: &ui.SortOrder{Column: ColName}}, false)
+	}
+
+	wide := ui.NewTester(draw, 860, 400)
+	if age, ok := wide.Find("Age"); !ok || age.X+age.W > 860 {
+		t.Fatalf("at 860px the table overflows: Age at %v", age)
+	}
+
+	tt := ui.NewTester(draw, 600, 400)
+	table, ok := tt.Find("Pinned table")
+	if !ok {
+		t.Fatalf("no pinned table in %v", tt.Texts())
+	}
+	rolesBefore, _ := tt.Find("Roles")
+	row, _ := tt.Find("b-held")
+	tt.Scroll(row.X+300, row.Y, 4000, 0)
+	tt.Frame()
+	if roles, _ := tt.Find("Roles"); roles.X >= rolesBefore.X {
+		t.Fatalf("the table did not scroll: Roles at %v, was %v", roles, rolesBefore)
+	}
+	if cond, ok := tt.Find("SchedulingDisabled"); !ok || cond.X+cond.W > 600 {
+		t.Fatalf("scrolled fully right, Conditions should show: %v", cond)
+	}
+	pinW := float32(136 + 152)
+	for _, s := range []string{"Name", "Status", "b-held", "a-ok"} {
+		r, ok := tt.Find(s)
+		if !ok || r.X < table.X || r.X+r.W > table.X+pinW {
+			t.Fatalf("%q at %v left the pinned %vpx at %v", s, r, pinW, table.X)
+		}
+	}
+	amber := kit.ToneWarn.Color(ui.LightTheme())
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 600
+	row, _ = tt.Find("b-held")
+	inked := 0
+	for y := int(row.Y * scale); y < int((row.Y+row.H)*scale); y++ {
+		for x := int(table.X * scale); x < int((table.X+250)*scale); x++ {
+			cr, cg, cb, _ := img.At(x, y).RGBA()
+			if near(cr>>8, uint32(amber.R)) && near(cg>>8, uint32(amber.G)) && near(cb>>8, uint32(amber.B)) {
+				inked++
+			}
+		}
+	}
+	if inked == 0 {
+		t.Fatal("no amber Cordoned badge in the first 250px of the scrolled row")
+	}
+	if err := tt.Click("a-ok"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if selected != page.indexOf("a-ok") {
+		t.Fatalf("a press on the pinned name chose row %d", selected)
+	}
+}
+
+func (p Page) indexOf(name string) int {
+	for i, row := range p.Rows {
+		if row.Name == name {
+			return i
+		}
+	}
+	return -1
+}

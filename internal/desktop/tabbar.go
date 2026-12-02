@@ -364,7 +364,7 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 		} else {
 			row.Margin(4, 0, 0, 0).Radius(tabCap, tabCap, 0, 0)
 		}
-		row.Background(editorCard(t)).ScrollIntoView()
+		row.Background(kit.CardFace(t)).ScrollIntoView()
 	} else {
 		row.Margin(4, 0)
 		if first {
@@ -395,10 +395,10 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 	showClose := on || row.Hovered()
 	row.Children(func() {
 		if on && !first {
-			smoothShoulder(c, editorCard(t), true)
+			smoothShoulder(c, kit.CardFace(t), true)
 		}
 		if on {
-			smoothShoulder(c, editorCard(t), false)
+			smoothShoulder(c, kit.CardFace(t), false)
 		}
 		icon := t.TextMuted
 		if on {

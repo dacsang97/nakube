@@ -314,7 +314,7 @@ func TestArgoResourcesUseSharedShellPanel(t *testing.T) {
 		a.detailPanel = nil
 		t := c.Theme()
 		ui.Row(c).Fill().Padding(shellGap).Gap(shellGap).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(editorCard(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(kit.CardFace(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
 				ui.Column(c).Grow(1).Padding(12, 16).Children(func() {
 					selection := argo.Draw(c, t, page)
 					title := argo.DetailTitle(page, selection.Index)

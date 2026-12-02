@@ -9,6 +9,10 @@ type Column struct {
 	Width, MinWidth float32
 	Sortable        bool
 	Align           ui.Align
+	// Pinned keeps the column at the table's left edge while the others
+	// scroll sideways under it, as the name and status of a row, so they
+	// always show. Pinned columns lead and have a Width (pinnedBody).
+	Pinned bool
 }
 
 // Selection reports the current table row and what the user did to it
@@ -119,7 +123,11 @@ func DrawBoard(c *ui.Context, t *ui.Theme, b Board) Selection {
 			ui.Text(c, text).TextColor(t.TextMuted)
 		default:
 			note(c, t, b)
-			changed, submitted = boardBody(c, b)
+			if pinnedColumns(b.Columns) {
+				changed, submitted = pinnedBody(c, t, b)
+			} else {
+				changed, submitted = boardBody(c, b)
+			}
 		}
 	})
 	index := selectedRow(b)

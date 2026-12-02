@@ -99,16 +99,9 @@ func shellBackdrop(t *ui.Theme) ui.Color {
 	return t.SurfaceHover
 }
 
-func editorCard(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return t.Surface
-	}
-	return t.Background
-}
-
 func rightPanel(c *ui.Context, t *ui.Theme, label string, width float32) ui.Element {
 	return ui.Column(c).Width(width).Shrink(0).FillHeight().
-		Radius(shellRadius).Clip().Background(editorCard(t)).Border(1, t.Border).
+		Radius(shellRadius).Clip().Background(kit.CardFace(t)).Border(1, t.Border).
 		Label(label)
 }
 

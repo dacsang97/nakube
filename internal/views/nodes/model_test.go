@@ -82,9 +82,19 @@ func TestNotReadyFilterAndCordon(t *testing.T) {
 	if !slices.Equal(row.Badges, want) {
 		t.Fatalf("badges %+v, want %+v", row.Badges, want)
 	}
-	// The cordon is a badge, not a condition; Conditions keep Ready.
-	if len(row.Conditions) != 1 || row.Conditions[0].Text != "Ready" {
-		t.Fatalf("conditions %+v", row.Conditions)
+	// kubectl's Ready,SchedulingDisabled: the cordon is in Conditions too.
+	wantConds := []kit.Chip{{Text: "Ready", Tone: kit.ToneOK}, {Text: "SchedulingDisabled", Tone: kit.ToneWarn, Tip: CordonedTip}}
+	if !slices.Equal(row.Conditions, wantConds) {
+		t.Fatalf("conditions %+v, want %+v", row.Conditions, wantConds)
+	}
+	if got := StatusText(cordoned); got != "Ready,SchedulingDisabled" {
+		t.Fatalf("status text %q", got)
+	}
+	if f := row.Detail.Facts[0]; f.Value != "Ready,SchedulingDisabled" || f.Tone != kit.ToneWarn {
+		t.Fatalf("status fact %+v", f)
+	}
+	if found := Build([]*corev1.Node{cordoned}, nil, "Ready,SchedulingDisabled", All, ColName, false, now); len(found.Rows) != 1 {
+		t.Fatal("search for the kubectl status misses the node")
 	}
 	if f := row.Detail.Facts[1]; f.Label != "Schedulable" || f.Value != "No (cordoned)" || f.Tone != kit.ToneWarn {
 		t.Fatalf("schedulable fact %+v", f)
@@ -92,6 +102,9 @@ func TestNotReadyFilterAndCordon(t *testing.T) {
 	ok := Build([]*corev1.Node{readyNode("ok", now)}, nil, "", All, ColName, false, now).Rows[0]
 	if f := ok.Detail.Facts[1]; f.Value != "Yes" || f.Tone != kit.ToneOK || len(ok.Badges) != 1 {
 		t.Fatalf("schedulable node: fact %+v badges %+v", f, ok.Badges)
+	}
+	if !slices.Equal(ok.Conditions, []kit.Chip{{Text: "Ready", Tone: kit.ToneOK}}) || StatusText(readyNode("ok", now)) != "Ready" {
+		t.Fatalf("schedulable node conditions %+v", ok.Conditions)
 	}
 }
 

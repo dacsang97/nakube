@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 	"github.com/dacsang97/nakube/internal/views/overview"
 )
 
@@ -589,7 +590,7 @@ func (a *App) view(c *ui.Context) {
 			a.drawActivityBar(c, t, current)
 			a.drawSide(c, t)
 		})
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(editorCard(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(kit.CardFace(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
 			a.drawTabs(c, t)
 			// The page's read-only text selects and copies as in Lens; the
 			// controls on it keep their clicks (kit.Cell for table cells).
