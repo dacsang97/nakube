@@ -26,6 +26,8 @@ const (
 
 	popoverWidth  = 280
 	popoverHeight = 320
+	// minWidth is the least the button shrinks to in a narrow header.
+	minWidth = 120
 )
 
 // Selector is the namespace filter for list headers: a dropdown button
@@ -94,9 +96,15 @@ func truncate(s string, n int) string {
 // then each name matching the search, whose row calls OnToggle(name).
 // Clicking outside the popover or pressing Escape closes it.
 func DrawSelector(c *ui.Context, t *ui.Theme, s Selector) {
-	button := ui.Button(c, "").Shrink(0).MaxWidth(popoverWidth).Label("Namespace filter")
+	// The button gives way in a narrow header: down to minWidth, the label
+	// ending in an ellipsis, while the title and the buttons keep theirs.
+	// A pop-up button to assistive technology: "Namespace filter", its
+	// value the selection ("All namespaces", "prod +2"), expanded while
+	// the list shows.
+	button := ui.Button(c, "").Shrink(1).MinWidth(minWidth).MaxWidth(popoverWidth).Label("Namespace filter").Tooltip(s.Label()).
+		Role(ui.RolePopUpButton).Value(s.Label())
 	button.Children(func() {
-		ui.Text(c, s.Label()).SingleLine().FontSize(12)
+		ui.Text(c, s.Label()).SingleLine().FontSize(12).Shrink(1).MinWidth(0)
 		ui.Icon(c, kit.Icon(lucide.ChevronDown)).Size(14, 14).Shrink(0).TextColor(t.TextMuted)
 	})
 	if button.Clicked() {
@@ -105,6 +113,7 @@ func DrawSelector(c *ui.Context, t *ui.Theme, s Selector) {
 			*s.Query = ""
 		}
 	}
+	button.Expanded(*s.Open)
 	ui.PopoverBase(c, button, s.Open, func(panel ui.Element) {
 		panel.Column().Width(popoverWidth).MaxHeight(popoverHeight).Margin(4, 0, 0, 0).Padding(6).Gap(6).
 			Radius(t.Radius+2).Background(t.Background).Border(1, t.Border).

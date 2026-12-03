@@ -445,10 +445,16 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 		if on {
 			icon = t.Text
 		}
-		ui.Icon(c, tabGlyph(tab)).Size(16, 16).Shrink(0).TextColor(icon)
-		text := tabLabel(tab)
-		if a.yamlDirty(tab.id) {
-			text = dirtyMark + text
+		// The title is the tab to assistive technology, "Tab: Pods", chosen
+		// or not; it leaves the pointer to the row, whose click, drag and
+		// menu stay, and its press activates the tab as a click would. The
+		// close button beside it is its own element, "Close tab Pods".
+		name := tabLabel(tab)
+		dirty := a.yamlDirty(tab.id)
+		title := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).IgnoreInput(true).
+			Role(ui.RoleTab).Label("Tab: " + name).Checked(on)
+		if dirty {
+			title.Description("Unsaved changes")
 		}
 		title.Children(func() {
 			ui.Icon(c, tabGlyph(tab)).Size(16, 16).Shrink(0).TextColor(icon)

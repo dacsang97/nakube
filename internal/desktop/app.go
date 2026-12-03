@@ -751,8 +751,12 @@ func (a *App) view(c *ui.Context) {
 			a.drawResourceDrawer(c, t, screen)
 		}
 	})
-	a.tabKeys(shell)
-	a.railKeys(shell)
+	kit.DropFocusRequests(c)
+	// The window's shortcuts, wherever the focus is, none too: at launch,
+	// or once the element with it went away (keys.go).
+	a.tabKeys(c)
+	a.railKeys(c)
+	a.searchKeys(c)
 }
 
 func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, confirm *Confirm, shown overview.Snapshot, samples []overview.Sample, wait overview.Wait) {
@@ -953,6 +957,8 @@ func confirmExtra(confirm *Confirm) string {
 	}
 }
 
+// labelFor is a screen's name, as its tab shows it: its sidebar item's
+// label, or for a screen whose item says less on its own, its own name.
 func labelFor(id string) string {
 	switch id {
 	case "settings":

@@ -27,10 +27,11 @@ type settingsNavItem struct {
 
 var settingsNav = []settingsNavItem{
 	{ID: "catalog", Label: "Catalog", Icon: lucide.Database},
-	{ID: "theme", Label: "Theme", Icon: lucide.Settings},
+	{ID: "theme", Label: "Theme", Icon: lucide.Palette},
+	{ID: "keys", Label: "Keyboard Shortcuts", Icon: lucide.Keyboard},
 	{ID: "metrics", Label: "Metrics", Icon: lucide.Gauge},
 	{ID: "helm", Label: "Helm Repositories", Icon: lucide.Package},
-	{ID: "mobile", Label: "Na Kube Mobile", Icon: lucide.Server},
+	{ID: "mobile", Label: "NaKube Mobile", Icon: lucide.Server},
 }
 
 func (a *App) selectedSettingsPage() string {
@@ -59,13 +60,16 @@ func (a *App) drawSettingsSide(c *ui.Context, t *ui.Theme) {
 			ui.Text(c, "Settings").FontSize(13).FontWeight(650).SingleLine()
 		})
 		ui.Scroll(c).Grow(1).FillHeight().Children(func() {
-			ui.Column(c).Padding(8).Gap(2).Children(func() {
+			// One stop of Tab; ↑ and ↓ move among the pages, Enter or Space
+			// opens the one focused.
+			ui.Column(c).Padding(8).Gap(2).FocusGroup(ui.Vertical).Label("Settings pages").Children(func() {
 				for _, item := range settingsNav {
 					item := item
-					row := ui.Row(c).Height(sideRowH).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center)
+					row := ui.Row(c).Height(sideRowH).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center).
+						Focusable().Role(ui.RoleButton).Label("Settings › " + item.Label)
 					iconColor := t.TextMuted
 					if item.ID == selected {
-						row.Background(t.SurfacePressed)
+						row.Background(t.SurfacePressed).Description("Current page")
 						iconColor = t.Accent
 					} else if row.Hovered() {
 						row.Background(t.SurfaceHover)
@@ -94,6 +98,8 @@ func (a *App) drawSettings(c *ui.Context, t *ui.Theme) {
 		if next := settings.FromIndex(index); next != a.appearance {
 			a.applyAppearance(next, true)
 		}
+	case "keys":
+		settings.DrawShortcuts(c, t, shortcutList())
 	case "metrics":
 		a.drawMetricsSettings(c, t)
 	case "helm":

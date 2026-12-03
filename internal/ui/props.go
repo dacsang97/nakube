@@ -1,6 +1,10 @@
 package ui
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // Prop is one row of a properties table, as Lens draws its details: a key,
 // then a value that is plain or toned text, an accent link, code chips, a
@@ -59,9 +63,14 @@ func keyCap(d Density) float32 {
 
 func prop(c *ui.Context, t *ui.Theme, p Prop, keyW float32) {
 	disclosure := len(p.Items) > 0 && p.Open != nil
-	ui.Row(c).Gap(8).AlignItems(ui.Start).MinWidth(0).Padding(7, 0).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Label(p.Key + " row").Children(func() {
+	// The row reads as its key with its value, "Status row, Ready", which
+	// also overwrites a value left on a reused platform element.
+	ui.Row(c).Gap(8).AlignItems(ui.Start).MinWidth(0).Padding(7, 0).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Label(p.Key + " row").Value(propText(p)).Children(func() {
 		if disclosure {
-			key := ui.Button(c, "").Width(keyW).Shrink(0).Padding(0).Gap(4).Justify(ui.Start).Border(0, ui.Transparent).Background(ui.Transparent).Label("Toggle " + p.Key)
+			// A disclosure: "Toggle Labels", collapsed or expanded, its
+			// summary ("2 Labels") the description.
+			key := ui.Button(c, "").Width(keyW).Shrink(0).Padding(0).Gap(4).Justify(ui.Start).Border(0, ui.Transparent).Background(ui.Transparent).Label("Toggle " + p.Key).
+				Role(ui.RoleDisclosure).Expanded(*p.Open).Description(p.Value)
 			key.Children(func() {
 				ui.Text(c, p.Key).TextColor(t.TextMuted)
 				ui.Text(c, "⇕").FontSize(11).TextColor(t.TextMuted)
@@ -125,9 +134,26 @@ func Link(c *ui.Context, t *ui.Theme, label string, fn func()) ui.Element {
 }
 
 // Code paints text as a code chip: monospace on a rounded face a step off
-// the page, as Lens shows images, annotations and paths.
+// the page, as Lens shows images, annotations and paths. Assistive
+// technology reads its text, described as code.
 func Code(c *ui.Context, t *ui.Theme, text string) ui.Element {
-	return ui.Text(c, text).Font("monospace").FontSize(12).Padding(3, 8).Radius(4).Background(codeFace(t)).MinWidth(0).Label("Code " + text)
+	return ui.Text(c, text).Font("monospace").FontSize(12).Padding(3, 8).Radius(4).Background(codeFace(t)).MinWidth(0).Description("Code")
+}
+
+// propText is a row's value as text: what it shows before its chips and
+// body, else its chips, else the em dash an empty row shows.
+func propText(p Prop) string {
+	switch {
+	case p.Before != "" && p.Value != "":
+		return p.Before + " " + p.Value
+	case p.Before != "" || p.Value != "":
+		return p.Before + p.Value
+	case len(p.Codes) > 0:
+		return strings.Join(p.Codes, ", ")
+	case p.Body == nil:
+		return "—"
+	}
+	return ""
 }
 
 // Codes paints code chips one under another.

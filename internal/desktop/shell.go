@@ -334,7 +334,7 @@ func (a *App) drawActivityBar(c *ui.Context, t *ui.Theme, current string, contex
 	}
 	bar.Width(w).Children(func() {
 		ui.Scroll(c).Grow(1).FillHeight().Shrink(0).Children(func() {
-			ui.Column(c).Padding(4, 0).Gap(4).Children(func() {
+			ui.Column(c).Padding(4, 0).Gap(4).Role(ui.RoleRadioGroup).Label("Contexts").Children(func() {
 				for i, name := range contexts {
 					a.railContextButton(c, t, name, labels[i], name == current, wide)
 				}
@@ -348,7 +348,7 @@ func (a *App) drawActivityBar(c *ui.Context, t *ui.Theme, current string, contex
 			if a.railExpanded {
 				icon, tip = lucide.PanelLeftClose, "Collapse contexts"
 			}
-			a.activityButton(c, t, icon, tip+" ("+railShortcutHint()+")", tip, false, wide, a.toggleRail)
+			a.activityButton(c, t, icon, tip+" ("+railShortcutHint()+")", tip, false, wide, a.toggleRail).Expanded(a.railExpanded)
 		})
 	})
 }
@@ -371,15 +371,15 @@ func railButton(c *ui.Context, expanded bool) ui.Element {
 	return ui.Button(c, "").Size(activitySlot, activitySlot).Padding(0).Radius(6).AlignItems(ui.Center).Justify(ui.Center)
 }
 
-func (a *App) activityButton(c *ui.Context, t *ui.Theme, icon, tip, label string, active, expanded bool, fn func()) {
+func (a *App) activityButton(c *ui.Context, t *ui.Theme, icon, tip, label string, active, expanded bool, fn func()) (btn ui.Element) {
 	railSlot(c, expanded).Children(func() {
 		if active {
 			ui.Box(c).Absolute().Left(0).Top(9).Width(2).Height(22).Radius(1).Background(t.Accent)
 		}
-		btn := railButton(c, expanded)
+		btn = railButton(c, expanded)
 		btn.Tooltip(tip).Label(label)
 		if active {
-			btn.TextColor(t.Text).Background(t.SurfacePressed)
+			btn.TextColor(t.Text).Background(t.SurfacePressed).Description("Current page")
 		} else {
 			btn.TextColor(t.TextMuted)
 		}
@@ -396,11 +396,14 @@ func (a *App) activityButton(c *ui.Context, t *ui.Theme, icon, tip, label string
 			fn()
 		}
 	})
+	return btn
 }
 
 func (a *App) railContextButton(c *ui.Context, t *ui.Theme, name, displayName string, active, expanded bool) {
 	railSlot(c, expanded).Children(func() {
-		btn := railButton(c, expanded)
+		// One of the contexts is the current one: a radio button each, in
+		// the "Contexts" group, read as "orbstack, selected".
+		btn := railButton(c, expanded).Role(ui.RoleRadio).Checked(active)
 		btn.Tooltip(name).Label(name)
 		if active {
 			btn.TextColor(t.Text).Background(t.SurfacePressed)
@@ -437,7 +440,7 @@ func railShortcutHint() string {
 }
 
 // railKeys toggles the rail from the keyboard.
-func (a *App) railKeys(e ui.Element) {
+func (a *App) railKeys(e shortcuts) {
 	mods := ui.Ctrl | ui.Shift
 	if runtime.GOOS == "darwin" {
 		mods = ui.Cmd | ui.Shift
@@ -469,10 +472,12 @@ func (a *App) drawSide(c *ui.Context, t *ui.Theme, current string) {
 			a.drawContextHeader(c, t, current)
 		})
 		ui.Column(c).Shrink(0).Padding(8, 8, 4, 8).Children(func() {
-			ui.TextInput(c, &a.menuQuery).Placeholder("Search").Grow(1)
+			ui.TextInput(c, &a.menuQuery).Placeholder("Search").Label("Search resources").Grow(1)
 		})
 		ui.Scroll(c).Grow(1).FillHeight().Children(func() {
-			ui.Column(c).Padding(4, 8, 8, 8).Gap(2).Children(func() {
+			// The catalog is one stop of Tab; ↑ and ↓ move among its items,
+			// Enter or Space opens the one focused.
+			ui.Column(c).Padding(4, 8, 8, 8).Gap(2).FocusGroup(ui.Vertical).Label("Resource catalog").Children(func() {
 				shown := 0
 				for _, section := range a.sections() {
 					items := menuItems(section, a.menuQuery)
@@ -480,7 +485,7 @@ func (a *App) drawSide(c *ui.Context, t *ui.Theme, current string) {
 						continue
 					}
 					shown++
-					ui.Text(c, strings.ToUpper(section.Title)).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Padding(8, 8, 2, 8)
+					ui.Text(c, strings.ToUpper(section.Title)).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Padding(8, 8, 2, 8).Role(ui.RoleHeading).Level(2)
 					for _, item := range items {
 						a.sideRow(c, t, item, item.ID == page, a.sideMuted(item.ID))
 					}
@@ -511,8 +516,16 @@ func menuItems(section Section, query string) []Item {
 	return items
 }
 
+// sideRow is an item of the catalog: a button named by its label, which a
+// click, Enter, Space or assistive technology's press opens.
 func (a *App) sideRow(c *ui.Context, t *ui.Theme, item Item, selected, muted bool) {
-	row := ui.Row(c).Height(sideRowH).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center)
+	row := ui.Row(c).Height(sideRowH).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center).Focusable().Role(ui.RoleButton)
+	switch {
+	case muted:
+		row.Description("You may not list these")
+	case selected:
+		row.Description("Current page")
+	}
 	icon := t.TextMuted
 	if selected {
 		row.Background(t.SurfacePressed)

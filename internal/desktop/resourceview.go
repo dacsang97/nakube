@@ -234,6 +234,8 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 	depth := len(a.nav)
 	a.mu.Unlock()
 	if !confirmOpen && (c.Shortcut(0, ui.KeyEscape) || c.Shortcut(ui.Alt, ui.KeyLeft)) {
+		// The focus in the drawer goes back to the list, not nowhere.
+		a.focusList = a.drawerFocused
 		a.navBack()
 		return
 	}
@@ -254,6 +256,7 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 			titleRow := ui.Row(c).Grow(1).MinWidth(min(need, width-16)).Gap(4).AlignItems(ui.Center)
 			titleRow.Children(func() {
 				if depth > 1 && panelHeaderButton(c, t, "Back", lucide.ChevronLeft, false).Clicked() {
+					a.focusList = true // the button, which had it, goes
 					a.navBack()
 				}
 				a.copyTitle(c, t, titleRow, kindIcon(id.Kind), title, id.Name, "drawer\x00"+title+"\x00"+id.Namespace)
@@ -263,6 +266,7 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 			ui.Row(c).Gap(resource.WideGap).AlignItems(ui.Center).MinWidth(0).Children(func() {
 				resource.ActionBar(c, t, a.detailList(row), 0)
 				if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
+					a.focusList = true
 					a.navClear()
 				}
 			})
@@ -276,6 +280,7 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 		})
 		a.detailResize(c, width)
 	})
+	a.drawerFocused = panel.FocusWithin()
 }
 
 // detailList is the one-row list the header's actions act on.
