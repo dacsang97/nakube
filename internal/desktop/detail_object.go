@@ -145,11 +145,17 @@ func (a *App) drawConfigSection(c *ui.Context, t *ui.Theme, id cluster.Identity)
 	}
 	for _, k := range keys {
 		value := st.config.Data[k]
-		ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-			ui.Text(c, k).Bold().Width(keyW).Shrink(0)
-			ui.Text(c, clip(value, maxCellText)).Grow(1).MinWidth(0).TextColor(t.TextMuted)
-			if ui.Button(c, "Copy").Label("Copy " + k).Shrink(0).Clicked() {
-				c.WriteClipboard(value)
+		// The key and its Copy, then the whole value under them as a
+		// monospace block that keeps its lines and wraps, never cut.
+		ui.Column(c).Gap(4).MinWidth(0).Label("Data " + k).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).MinWidth(0).Children(func() {
+				ui.Text(c, k).Bold().Grow(1).MinWidth(0)
+				if ui.Button(c, "Copy").Label("Copy " + k).Shrink(0).Clicked() {
+					c.WriteClipboard(value)
+				}
+			})
+			if value != "" {
+				kit.Code(c, t, value).FillWidth()
 			}
 		})
 	}
@@ -186,9 +192,8 @@ func (a *App) drawSecretSection(c *ui.Context, t *ui.Theme, id cluster.Identity)
 	if !sectionStatus(c, t, st, st.secret != nil) {
 		return
 	}
-	if st.secret.Type != "" {
-		kit.Facts(c, t, []kit.Fact{{Label: "Type", Value: st.secret.Type}}, d)
-	}
+	// The Secret's type is a Properties row (the list's Type column); the
+	// Data section lists only the keys.
 	a.mu.Lock()
 	revealed := make(map[string]string, len(a.secretValues))
 	for k, v := range a.secretValues {
@@ -290,6 +295,77 @@ func (a *App) objectProps(id cluster.Identity) []kit.Prop {
 		}
 	}
 	return props
+}
+
+// dedupeProps drops repeated rows from a drawer's Properties, which joins
+// the list row's columns with the object's metadata and its kind's facts:
+// a Service's "Cluster-IP" column and "Cluster IP" fact, a CRD's "Created
+// At" column and "Created" row. Labels match by propLabelKey; the first
+// row keeps its place, and takes the later one's content only when that is
+// richer (see richerProp).
+func dedupeProps(props []kit.Prop) []kit.Prop {
+	out := make([]kit.Prop, 0, len(props))
+	at := make(map[string]int, len(props))
+	for _, p := range props {
+		key := propLabelKey(p.Key)
+		if i, ok := at[key]; ok {
+			if richerProp(p, out[i]) {
+				p.Key = out[i].Key
+				out[i] = p
+			}
+			continue
+		}
+		at[key] = len(out)
+		out = append(out, p)
+	}
+	return out
+}
+
+// propLabelAliases are labels that name the same field in other words.
+var propLabelAliases = map[string]string{
+	"createdat":         "created",
+	"creationtimestamp": "created",
+}
+
+// propLabelKey is label folded for matching: letters and digits only,
+// lower case, a "(s)" or a plural "s" dropped, then aliases resolved, so
+// "Cluster-IP" and "Cluster IP", "Port(s)" and "Ports" match.
+func propLabelKey(label string) string {
+	label = strings.ReplaceAll(strings.ToLower(label), "(s)", "")
+	var b strings.Builder
+	for _, r := range label {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	key := b.String()
+	if alias, ok := propLabelAliases[key]; ok {
+		return alias
+	}
+	if len(key) > 3 && strings.HasSuffix(key, "s") && !strings.HasSuffix(key, "ss") {
+		key = strings.TrimSuffix(key, "s")
+	}
+	return key
+}
+
+// richerProp reports whether p shows more than q: q has no value while p
+// has one, or p links, discloses items or draws more where q does not.
+func richerProp(p, q kit.Prop) bool {
+	if blankValue(q.Value) && !blankValue(p.Value) {
+		return true
+	}
+	pExtra := p.Link != nil || len(p.Items) > 0 || len(p.Codes) > 0 || p.Body != nil
+	qExtra := q.Link != nil || len(q.Items) > 0 || len(q.Codes) > 0 || q.Body != nil
+	return pExtra && !qExtra
+}
+
+// blankValue is a value that says nothing: empty or a placeholder.
+func blankValue(v string) bool {
+	switch strings.TrimSpace(v) {
+	case "", "—", "-", "<none>", "None":
+		return true
+	}
+	return false
 }
 
 // drawObjectSection is a fetched object's titled sections (a Service's

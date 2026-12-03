@@ -404,6 +404,7 @@ func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, ro
 		case fetchedKind(id.Kind) && id.Kind != "ConfigMap" && id.Kind != "Secret":
 			props = append(props, a.objectProps(id)...)
 		}
+		props = dedupeProps(props)
 		kit.Heading(c, t, "Properties")
 		kit.Props(c, t, props, d)
 		switch {

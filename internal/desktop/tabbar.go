@@ -107,19 +107,7 @@ func (a *App) activate(id string) {
 	}
 	if a.active == id && !closed {
 		a.tabs.Select(id)
-		if d := a.tabs.Detail(id); d != nil {
-			a.mu.Lock()
-			if d.parent != "" {
-				a.selected = d.parent
-			}
-			a.mu.Unlock()
-			return
-		}
-		screen := a.tabs.Screen(id)
-		a.mu.Lock()
-		a.selected = screen
-		a.mu.Unlock()
-		a.syncRouter(screen)
+		a.pointAt(id)
 		return
 	}
 	if !closed {
@@ -137,23 +125,35 @@ func (a *App) activate(id string) {
 	a.invalidate()
 }
 
+// finishDetailOrScreen points the selected page and the router, which the
+// sidebar and the rail read, at id's page: a screen tab's own, or for a
+// logs, shell or YAML tab the page it belongs to, so coming back to one
+// from Settings takes the sidebar off the Settings menu. A screen tab's
+// list loads if it has not.
 func (a *App) finishDetailOrScreen(id string) {
-	if d := a.tabs.Detail(id); d != nil {
-		a.mu.Lock()
-		if d.parent != "" {
-			a.selected = d.parent
-		}
-		a.mu.Unlock()
+	a.pointAt(id)
+	if a.tabs.Detail(id) != nil {
 		return
 	}
+	if screen := a.tabs.Screen(id); !isLive(screen) && !a.bodyLoaded(id) {
+		a.loadList(screen)
+	}
+}
+
+// pointAt sets the selected page and the router to id's page (see
+// finishDetailOrScreen).
+func (a *App) pointAt(id string) {
 	screen := a.tabs.Screen(id)
+	if d := a.tabs.Detail(id); d != nil {
+		screen = d.parent
+	}
+	if screen == "" {
+		return
+	}
 	a.mu.Lock()
 	a.selected = screen
 	a.mu.Unlock()
 	a.syncRouter(screen)
-	if !isLive(screen) && !a.bodyLoaded(id) {
-		a.loadList(screen)
-	}
 }
 
 func (a *App) bodyLoaded(id string) bool {

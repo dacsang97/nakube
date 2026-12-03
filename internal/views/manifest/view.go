@@ -228,20 +228,32 @@ func editorActions(c *ui.Context, t *ui.Theme, page Page, canSave bool) {
 	}
 }
 
-// objectLine names what the editor edits, as Lens's "Editing Pod web in
-// namespace prod" with the namespace a link; a new resource says so.
+// objectLine names what the editor shows, as Lens's "Editing Pod web in
+// namespace prod" with the namespace a link; a read-only editor views
+// rather than edits, and says so; a new resource says so.
 func objectLine(c *ui.Context, t *ui.Theme, page Page) {
 	if len(page.Templates) > 0 || page.Kind == "" {
 		ui.Text(c, "New resource").FontSize(15).FontWeight(600)
 		return
 	}
+	verb := "Editing"
+	if page.ReadOnly {
+		verb = "Viewing"
+	}
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Wrap().MinWidth(0).Children(func() {
-		ui.Text(c, "Editing").TextColor(t.TextMuted).FontSize(12)
+		ui.Text(c, verb).TextColor(t.TextMuted).FontSize(12)
 		ui.Text(c, page.Kind).FontSize(12)
 		ui.Text(c, page.Name).FontSize(12).Bold().MinWidth(0)
 		if page.Namespace != "" {
 			ui.Text(c, "in namespace").TextColor(t.TextMuted).FontSize(12)
 			kit.Link(c, t, page.Namespace, page.OnNamespace)
+		}
+		if page.ReadOnly {
+			note := "· Read-only"
+			if page.ReadOnlyReason != "" {
+				note += " (" + page.ReadOnlyReason + ")"
+			}
+			ui.Text(c, note).TextColor(t.TextMuted).FontSize(12)
 		}
 	})
 }

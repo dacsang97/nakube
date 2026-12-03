@@ -148,7 +148,7 @@ func TestPodPanelShowsContainerUsageAndEvents(t *testing.T) {
 		a.drawObjectEvents(c, c.Theme(), cluster.Identity{Kind: "Pod", Namespace: "web", Name: "p"})
 	}, 900, 1600)
 	// The environment is a disclosure: its count shows, the values once open.
-	for _, want := range []string{"CPU 12m", "3 Environmental Variables", "Events", "R-e1"} {
+	for _, want := range []string{"CPU 12 mCPU", "3 Environmental Variables", "Events", "R-e1"} {
 		if !tt.HasText(want) {
 			t.Fatalf("pod panel missing %q: %v", want, tt.Texts())
 		}
@@ -235,7 +235,7 @@ func TestWorkloadPageDrawsSpecPodsAndEvents(t *testing.T) {
 	}, 900, 1200)
 	// Owned pods are links in the Pods section; the other namespace's
 	// api-2-c is not the Deployment's.
-	for _, want := range []string{"api-2-a", "api-2-b", "ReplicaSets", "api-2", "R-e", "Code app=api", "Code tier=api", "Scale…"} {
+	for _, want := range []string{"api-2-a", "api-2-b", "ReplicaSets", "api-2", "R-e", "app=api", "tier=api", "Scale…"} {
 		if !tt.HasText(want) {
 			t.Fatalf("workload page missing %q: %v", want, tt.Texts())
 		}

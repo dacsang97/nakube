@@ -182,9 +182,14 @@ type App struct {
 	argoReposReady    bool
 	argoClustersReady bool
 
-	listGen           int
-	nsPaletteOpen     bool
-	nsPaletteQuery    string
+	listGen        int
+	nsPaletteOpen  bool
+	nsPaletteQuery string
+	// focusSearch and focusList ask the list's search field (Cmd+F) or
+	// its table (the drawer closing) for the keyboard focus (keys.go).
+	focusSearch, focusList bool
+	// drawerFocused is whether the drawer held the focus in the last build.
+	drawerFocused     bool
 	listID            string
 	listLoading       bool
 	listErr           string
@@ -940,6 +945,13 @@ func confirmExtra(confirm *Confirm) string {
 }
 
 func labelFor(id string) string {
+	switch id {
+	case "settings":
+		return "Settings"
+	case "argo":
+		// The sidebar's Argo CD section names its one item "Dashboard".
+		return "Argo CD"
+	}
 	if label, ok := crScreenLabel(id); ok {
 		return label
 	}

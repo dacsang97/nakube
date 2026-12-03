@@ -51,7 +51,7 @@ func TestMetricsCardNotFound(t *testing.T) {
 		t.Fatalf("card text %+v", missing)
 	}
 	got := overview.From(nil, nil, nil, cluster.Usage{Available: true, CPUMilli: 12}, nil, time.Now())
-	if got.CPU != "12m" {
+	if got.CPU != "12 mCPU" {
 		t.Fatalf("available card = %q", got.CPU)
 	}
 }
@@ -811,7 +811,7 @@ func TestSettingsPage(t *testing.T) {
 	if got := a.router.Path(); got != "/settings" {
 		t.Fatalf("settings section changed router path to %q", got)
 	}
-	for _, want := range []string{"Settings", "Catalog", "Theme", "Na Kube Mobile", "Appearance", "System", "Light", "Dark"} {
+	for _, want := range []string{"Settings", "Catalog", "Theme", "NaKube Mobile", "Appearance", "System", "Light", "Dark"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q, texts %q", want, tt.Texts())
 		}
@@ -834,18 +834,18 @@ func TestSettingsPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.mobileQR = qr
-	if err := tt.Click("Na Kube Mobile"); err != nil {
+	if err := tt.Click("NaKube Mobile"); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.router.Path(); got != "/settings" {
 		t.Fatalf("mobile section changed router path to %q", got)
 	}
-	for _, want := range []string{"Pair this computer", "Connect a phone on the same Tailscale network.", "Scan with Na Kube Mobile", a.mobileAddress} {
+	for _, want := range []string{"Pair this computer", "Connect a phone on the same Tailscale network.", "Scan with NaKube Mobile", a.mobileAddress} {
 		if !tt.HasText(want) {
 			t.Fatalf("mobile settings missing %q, texts %q", want, tt.Texts())
 		}
 	}
-	if got := exactCount("Na Kube Mobile"); got < 2 {
+	if got := exactCount("NaKube Mobile"); got < 2 {
 		t.Fatalf("mobile tab title was not updated, count %d in %q", got, tt.Texts())
 	}
 	if err := tt.Click("Copy address"); err != nil {
