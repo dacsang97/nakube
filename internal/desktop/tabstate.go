@@ -41,6 +41,18 @@ type tabBody struct {
 	execContainer string
 	execGen       int
 
+	podEnvPod       string
+	podEnvContainer string
+	podEnvInit      bool
+	podEnvName      string
+	podEnvValue     string
+	podEnvEditing   string
+	podEnvBusy      bool
+	podEnvErr       string
+	podEnvGen       uint64
+	podEnvBusyGen   uint64
+	podEnvContext   string
+
 	scaleTo       string
 	forwardLocal  string
 	forwardRemote string
@@ -242,6 +254,17 @@ func saveInto(a *App, b *tabBody) {
 	b.execContainer = a.execContainer
 	b.execGen = a.execGen
 	b.yaml = a.yaml
+	b.podEnvPod = a.podEnvPod
+	b.podEnvContainer = a.podEnvContainer
+	b.podEnvInit = a.podEnvInit
+	b.podEnvName = a.podEnvName
+	b.podEnvValue = a.podEnvValue
+	b.podEnvEditing = a.podEnvEditing
+	b.podEnvBusy = a.podEnvBusy
+	b.podEnvErr = a.podEnvErr
+	b.podEnvGen = a.podEnvGen
+	b.podEnvBusyGen = a.podEnvBusyGen
+	b.podEnvContext = a.podEnvContext
 	b.scaleTo = a.scaleTo
 	b.forwardLocal = a.forwardLocal
 	b.forwardRemote = a.forwardRemote
@@ -333,6 +356,17 @@ func loadFrom(a *App, b *tabBody) {
 	a.execContainer = b.execContainer
 	a.execGen = b.execGen
 	a.yaml = b.yaml
+	a.podEnvPod = b.podEnvPod
+	a.podEnvContainer = b.podEnvContainer
+	a.podEnvInit = b.podEnvInit
+	a.podEnvName = b.podEnvName
+	a.podEnvValue = b.podEnvValue
+	a.podEnvEditing = b.podEnvEditing
+	a.podEnvBusy = b.podEnvBusy
+	a.podEnvErr = b.podEnvErr
+	a.podEnvGen = b.podEnvGen
+	a.podEnvBusyGen = b.podEnvBusyGen
+	a.podEnvContext = b.podEnvContext
 	a.scaleTo = b.scaleTo
 	a.forwardLocal = b.forwardLocal
 	a.forwardRemote = b.forwardRemote

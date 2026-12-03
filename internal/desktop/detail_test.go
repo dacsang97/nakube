@@ -138,10 +138,10 @@ func TestPodPanelShowsContainerUsageAndEvents(t *testing.T) {
 	a := isolatedApp(t)
 	pod := fixturePod()
 	a.pods["web/p"] = pod
-	a.usage = cluster.Usage{Available: true, Pods: []cluster.PodUsage{{
+	a.podUsage = map[string]cluster.PodUsage{"web/p": {
 		Namespace: "web", Name: "p",
 		Containers: []cluster.ContainerUsage{{Name: "app", CPUMilli: 12, MemoryBytes: 64 << 20}},
-	}}}
+	}}
 	a.events["web/e1"] = event("web", "e1", "Pod", "web", "p", "pod-uid", time.Now())
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.drawPodContainers(c, c.Theme(), "web", "p")

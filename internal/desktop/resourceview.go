@@ -24,7 +24,6 @@ import (
 	"github.com/dacsang97/nakube/internal/views/helm"
 	"github.com/dacsang97/nakube/internal/views/namespaces"
 	"github.com/dacsang97/nakube/internal/views/nodes"
-	"github.com/dacsang97/nakube/internal/views/overview"
 	"github.com/dacsang97/nakube/internal/views/resource"
 )
 
@@ -263,6 +262,16 @@ func (a *App) detailList(row listRow) resource.List {
 				// The upgrade form sits under the release list.
 				a.navClear()
 			case "forward":
+				if row.Identity.Kind == "Pod" {
+					if remote, ok := a.firstPodPort(row.Identity); ok {
+						a.forwardPodPort(row, remote)
+					} else {
+						// No declared port: the custom port form, under
+						// Port Forwards.
+						a.beginForwardEdit(a.podForwardKey(row, 0), 0, true)
+					}
+					return
+				}
 				if port, ok := a.firstPort(row.Identity); ok {
 					a.forwardLocal, a.forwardRemote = port, port
 				}
@@ -291,33 +300,39 @@ func (a *App) nodeCordoned(name string) bool {
 	return n != nil && n.Spec.Unschedulable
 }
 
-// firstPort is the port a Forward from the header uses: a pod's first
-// container port, a Service's first target port.
-func (a *App) firstPort(id cluster.Identity) (string, bool) {
-	switch id.Kind {
-	case "Pod":
-		if pod := a.podFor(id.Namespace, id.Name); pod != nil {
-			for _, ctr := range pod.Spec.Containers {
-				for _, p := range ctr.Ports {
-					return strconv.Itoa(int(p.ContainerPort)), true
+// firstPodPort is the pod's first port a forward can carry.
+func (a *App) firstPodPort(id cluster.Identity) (uint16, bool) {
+	if pod := a.podFor(id.Namespace, id.Name); pod != nil {
+		for _, ctr := range pod.Spec.Containers {
+			for _, p := range ctr.Ports {
+				if remote, ok := forwardablePort(p); ok {
+					return remote, true
 				}
 			}
 		}
-	case "Service":
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		if a.detailKey == detailKeyOf(id) && a.detailObject != nil {
-			ports, _, _ := unstructured.NestedSlice(a.detailObject.Object, "spec", "ports")
-			for _, p := range ports {
-				if m, ok := p.(map[string]any); ok {
-					if target := portText(m["targetPort"]); target != "" {
-						if _, err := strconv.Atoi(target); err == nil {
-							return target, true
-						}
+	}
+	return 0, false
+}
+
+// firstPort is the port a Forward from a Service's header uses: its first
+// target port, else its first port.
+func (a *App) firstPort(id cluster.Identity) (string, bool) {
+	if id.Kind != "Service" {
+		return "", false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.detailKey == detailKeyOf(id) && a.detailObject != nil {
+		ports, _, _ := unstructured.NestedSlice(a.detailObject.Object, "spec", "ports")
+		for _, p := range ports {
+			if m, ok := p.(map[string]any); ok {
+				if target := portText(m["targetPort"]); target != "" {
+					if _, err := strconv.Atoi(target); err == nil {
+						return target, true
 					}
-					if port := portText(m["port"]); port != "" {
-						return port, true
-					}
+				}
+				if port := portText(m["port"]); port != "" {
+					return port, true
 				}
 			}
 		}
@@ -339,6 +354,8 @@ func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, ro
 		kit.Heading(c, t, "Properties")
 		kit.Props(c, t, a.podProps(pod, now), d)
 		a.drawPodContainers(c, t, id.Namespace, id.Name)
+		a.drawPodPortForwards(c, t, pod)
+		a.drawPodEnvironmentSection(c, t, pod)
 		a.drawPodConditions(c, t, pod, d)
 		if lines := tolerationLines(pod.Spec.Tolerations); len(lines) > 0 {
 			kit.Heading(c, t, "Tolerations")
@@ -366,6 +383,7 @@ func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, ro
 	case id.Kind == "Forward":
 		kit.Heading(c, t, "Properties")
 		kit.Facts(c, t, rowFacts(cols, row, found, false), d)
+		a.drawForwardOpen(c, t, row.Forward)
 		return
 	default:
 		a.ensureDetail(id)
@@ -586,105 +604,6 @@ func (a *App) drawPodConditions(c *ui.Context, t *ui.Theme, pod *corev1.Pod, d k
 		rows[i] = kit.Prop{Key: string(cond.Type), Value: string(cond.Status), Tone: statusTone(string(cond.Status))}
 	}
 	kit.Props(c, t, rows, d)
-}
-
-// podSample is one pod's metrics reading.
-type podSample struct {
-	At          time.Time
-	CPUMilli    int64
-	MemoryBytes int64
-}
-
-// podHistoryKeep is how long pod readings are kept: the longest range the
-// drawer's Metrics offer.
-const podHistoryKeep = time.Hour
-
-// metricsRanges are the drawer's metric time ranges.
-var metricsRanges = []overview.Window{
-	{Label: "5m", Dur: 5 * time.Minute},
-	{Label: "15m", Dur: 15 * time.Minute},
-	{Label: "1h", Dur: time.Hour},
-}
-
-// notePodUsageLocked records each pod's reading and drops those older than
-// podHistoryKeep. Callers hold a.mu.
-func (a *App) notePodUsageLocked(usage cluster.Usage, now time.Time) {
-	if a.podHistory == nil {
-		a.podHistory = map[string][]podSample{}
-	}
-	for _, p := range usage.Pods {
-		key := p.Namespace + "/" + p.Name
-		a.podHistory[key] = append(a.podHistory[key], podSample{At: now, CPUMilli: p.CPUMilli, MemoryBytes: p.MemoryBytes})
-	}
-	cut := now.Add(-podHistoryKeep)
-	for key, samples := range a.podHistory {
-		i := 0
-		for i < len(samples) && samples[i].At.Before(cut) {
-			i++
-		}
-		switch {
-		case i == len(samples):
-			delete(a.podHistory, key)
-		case i > 0:
-			a.podHistory[key] = append([]podSample(nil), samples[i:]...)
-		}
-	}
-}
-
-// drawPodMetrics is the pod's Metrics: CPU and memory over the chosen
-// range once there are readings to chart, else the latest reading.
-func (a *App) drawPodMetrics(c *ui.Context, t *ui.Theme, id cluster.Identity) {
-	a.mu.Lock()
-	history := append([]podSample(nil), a.podHistory[id.Namespace+"/"+id.Name]...)
-	usage := podUsageMap(a.usage)
-	a.mu.Unlock()
-	kit.Heading(c, t, "Metrics")
-	if len(history) < 2 {
-		if _, ok := usage[id.Namespace+"/"+id.Name]; !ok {
-			ui.Text(c, "Metrics are not available for this pod.").TextColor(t.TextMuted)
-			return
-		}
-		cpu, mem := podUsageCells(usage, id.Namespace, id.Name)
-		ui.Text(c, "CPU "+cpu+" · Memory "+mem)
-		return
-	}
-	labels := make([]string, len(metricsRanges))
-	for i, w := range metricsRanges {
-		labels[i] = w.Label
-	}
-	ui.Segmented(c, &a.metricsRange, labels...).Label("Metrics range")
-	rng := metricsRanges[min(max(a.metricsRange, 0), len(metricsRanges)-1)]
-	end := time.Now()
-	start := end.Add(-rng.Dur)
-	colors := kit.Colors()
-	for _, m := range []struct {
-		name   string
-		legend string
-		color  ui.Color
-		format func(float64) string
-		value  func(podSample) float64
-	}{
-		{"CPU", "CPU Usage", colors.CPU, overview.FormatMilli, func(s podSample) float64 { return float64(s.CPUMilli) }},
-		{"Memory", "Memory", colors.Memory, overview.FormatBytes, func(s podSample) float64 { return float64(s.MemoryBytes) }},
-	} {
-		var samples []kit.Sample
-		hi := 1.0
-		for _, s := range history {
-			if s.At.Before(start) {
-				continue
-			}
-			v := m.value(s)
-			samples = append(samples, kit.Sample{At: s.At, Value: v, OK: true})
-			hi = max(hi, v)
-		}
-		ui.Column(c).Gap(4).MinWidth(0).Label(m.name + " chart").Children(func() {
-			if len(samples) == 0 {
-				ui.Text(c, m.name+": no readings in this range").TextColor(t.TextMuted)
-				return
-			}
-			kit.Trend(c, t, m.legend, start, end, samples, hi*1.15, m.color, m.format)
-		})
-	}
 }
 
 // metaLocked is the object behind id from the watch or the fetched

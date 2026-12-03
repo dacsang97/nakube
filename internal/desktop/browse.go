@@ -80,10 +80,12 @@ func (a *App) drawMain(c *ui.Context, t *ui.Theme, id string, snap listSnap) {
 		a.drawArgo(c, t, id)
 		return
 	}
-	a.drawList(c, t, id, snap)
 	if id == "helm" {
+		a.drawList(c, t, id, snap)
 		a.drawHelm(c, t)
+		return
 	}
+	a.drawList(c, t, id, snap)
 }
 
 func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSnap) {
@@ -158,7 +160,7 @@ func (a *App) selectedRowLocked(id string) (listRow, bool) {
 // selection and which shows the selector. Callers hold a.mu.
 func (a *App) namespaceFilteredLocked(id string) bool {
 	switch {
-	case id == "pods", id == "workloads", id == "helm", isControllerScreen(id), strings.HasPrefix(id, "istio-"):
+	case id == "pods", id == "workloads", id == "events", id == "helm", isControllerScreen(id), strings.HasPrefix(id, "istio-"):
 		return true
 	}
 	kind, ok := a.kindForScreenLocked(id)
@@ -199,12 +201,10 @@ func placeholderColumns(id string) []string {
 		return []string{"Namespace", "Name", "Chart", "Revision", "Status"}
 	case "argo-applications":
 		return []string{"Namespace", "Name", "Sync", "Health"}
-	case "pods":
-		return podColumns()
 	case "workloads":
 		return []string{"Phase", "Pods"}
 	case "port-forwards":
-		return []string{"Namespace", "Pod", "Local", "Remote"}
+		return []string{"Context", "Namespace", "Pod", "Local", "Remote", "Status"}
 	}
 	if isControllerScreen(id) {
 		return append([]string{"Namespace", "Name"}, controllerColumns(workloadKind(id).Kind)...)
@@ -347,50 +347,269 @@ func (a *App) runConfirmed(c Confirm) error {
 	}
 }
 
+type forwardRequest struct {
+	Context   string
+	Namespace string
+	Pod       string
+	Remote    uint16
+	Local     uint16
+	Key       string
+	Token     uint64
+	Cancel    context.CancelFunc
+}
+
+type forwardFailure struct {
+	Local   uint16
+	Remote  uint16
+	Message string
+}
+
 func (a *App) startForward(row listRow) {
+	a.startForwardFor(row, "")
+}
+
+func (a *App) startForwardFor(row listRow, key string) {
+	a.mu.Lock()
+	switching := a.podEnvSwitching
+	a.mu.Unlock()
+	if switching {
+		a.setErr("wait for the context switch to finish")
+		return
+	}
 	local, remote, err := a.forwardPorts()
 	if err != nil {
 		a.setErr(err.Error())
 		return
 	}
+	contextName := a.session.Current()
+	ctx, cancel := context.WithTimeout(context.Background(), cluster.PortForwardStartupTimeout)
+	request := forwardRequest{
+		Context: contextName, Namespace: row.Namespace, Pod: row.Name,
+		Remote: remote, Key: key, Cancel: cancel,
+	}
+	if err := a.reserveForward(local, &request); err != nil {
+		cancel()
+		a.recordForwardFailure(key, local, remote, err.Error())
+		return
+	}
+	a.invalidate()
 	go func() {
+		defer cancel()
 		pod := row.Name
 		if row.Identity.Kind == "Service" {
-			pod, err = a.session.ReadyPod(context.Background(), row.Namespace, row.Name)
-			if err != nil {
-				a.setErr(publicError(err))
+			var resolveErr error
+			pod, resolveErr = a.session.ReadyPodInContext(ctx, contextName, row.Namespace, row.Name)
+			if resolveErr != nil {
+				if !a.forwardContextValid(contextName) {
+					a.clearForwardStart(local, request.Token)
+				} else {
+					a.failForwardStart(local, request.Token, forwardStartError(resolveErr))
+				}
 				return
 			}
 		}
-		fw, err := a.session.PortForward(context.Background(), row.Namespace, pod, local, remote)
-		if err != nil {
-			a.setErr(publicError(err))
+		var fw *cluster.Forward
+		var startErr error
+		if a.portForwardRun != nil {
+			fw, startErr = a.portForwardRun(ctx, contextName, row.Namespace, pod, local, remote)
+		} else {
+			fw, startErr = a.session.PortForwardInContext(ctx, contextName, row.Namespace, pod, local, remote)
+		}
+		validContext := a.forwardContextValid(contextName)
+		adopted := false
+		if fw != nil {
+			if validContext {
+				adopted = a.adoptForward(local, request.Token, fw, key)
+			} else {
+				fw.Stop()
+				a.clearForwardStart(local, request.Token)
+			}
+		}
+		if startErr != nil {
+			if !validContext {
+				a.clearForwardStart(local, request.Token)
+			} else if fw != nil && adopted {
+				a.recordForwardFailure(key, local, remote, forwardStartError(startErr))
+			} else {
+				a.failForwardStart(local, request.Token, forwardStartError(startErr))
+			}
+			if fw != nil {
+				a.watchForward(fw, key)
+			}
+			return
+		}
+		if fw == nil {
+			a.failForwardStart(local, request.Token, "port-forward stopped before becoming ready")
+			return
+		}
+		if !adopted {
+			fw.Stop()
+			a.watchForward(fw, key)
 			return
 		}
 		a.mu.Lock()
-		a.forwards = append(a.forwards, fw)
+		delete(a.forwardFailed, key)
 		a.mu.Unlock()
 		a.setErr("")
 		a.invalidate()
+		a.watchForward(fw, key)
 	}()
+}
+
+func (a *App) forwardContextValid(contextName string) bool {
+	a.mu.Lock()
+	switching := a.podEnvSwitching
+	a.mu.Unlock()
+	return !switching && contextName == a.session.Current()
+}
+
+func forwardStartError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Sprintf("port-forward did not become ready within %s", cluster.PortForwardStartupTimeout)
+	}
+	if errors.Is(err, context.Canceled) {
+		return "port-forward was cancelled"
+	}
+	return publicError(err)
+}
+
+func (a *App) reserveForward(local uint16, request *forwardRequest) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.forwardStarting == nil {
+		a.forwardStarting = map[uint16]forwardRequest{}
+	}
+	if _, exists := a.forwardStarting[local]; exists {
+		return fmt.Errorf("local port %d is already starting a forward", local)
+	}
+	for _, fw := range a.forwards {
+		if fw != nil && fw.Local == local && fw.Status() != "Stopped" {
+			return fmt.Errorf("local port %d is already being forwarded", local)
+		}
+	}
+	a.forwardSeq++
+	request.Local = local
+	request.Token = a.forwardSeq
+	a.forwardStarting[local] = *request
+	if request.Key != "" {
+		delete(a.forwardFailed, request.Key)
+	}
+	return nil
+}
+
+func (a *App) clearForwardStart(local uint16, token uint64) bool {
+	a.mu.Lock()
+	request, matches := a.forwardStarting[local]
+	if matches && request.Token == token {
+		delete(a.forwardStarting, local)
+	}
+	a.mu.Unlock()
+	if matches && request.Token == token {
+		a.invalidate()
+		return true
+	}
+	return false
+}
+
+func (a *App) failForwardStart(local uint16, token uint64, message string) bool {
+	a.mu.Lock()
+	request, matches := a.forwardStarting[local]
+	if !matches || request.Token != token {
+		a.mu.Unlock()
+		return false
+	}
+	delete(a.forwardStarting, local)
+	if request.Key != "" {
+		if a.forwardFailed == nil {
+			a.forwardFailed = map[string]forwardFailure{}
+		}
+		a.forwardFailed[request.Key] = forwardFailure{Local: local, Remote: request.Remote, Message: message}
+	}
+	a.errText = message
+	a.mu.Unlock()
+	a.invalidate()
+	return true
+}
+
+func (a *App) recordForwardFailure(key string, local, remote uint16, message string) {
+	a.mu.Lock()
+	if key != "" {
+		if a.forwardFailed == nil {
+			a.forwardFailed = map[string]forwardFailure{}
+		}
+		a.forwardFailed[key] = forwardFailure{Local: local, Remote: remote, Message: message}
+	}
+	a.errText = message
+	a.mu.Unlock()
+	a.invalidate()
+}
+
+func (a *App) adoptForward(local uint16, token uint64, fw *cluster.Forward, key string) bool {
+	a.mu.Lock()
+	request, matches := a.forwardStarting[local]
+	if !matches || request.Token != token {
+		a.mu.Unlock()
+		return false
+	}
+	delete(a.forwardStarting, local)
+	a.forwards = append(a.forwards, fw)
+	if a.forwardKeys == nil {
+		a.forwardKeys = map[*cluster.Forward]string{}
+	}
+	a.forwardKeys[fw] = key
+	a.mu.Unlock()
+	a.invalidate()
+	return true
+}
+
+func (a *App) watchForward(fw *cluster.Forward, key string) {
+	<-fw.Done()
+	forwardErr := fw.Err()
+	a.removeForward(fw)
+	if forwardErr != nil {
+		a.recordForwardFailure(key, fw.Local, fw.Remote, publicError(forwardErr))
+	}
+}
+
+func (a *App) forwardState(key string) (*cluster.Forward, *forwardRequest, forwardFailure, bool) {
+	current := a.session.Current()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for fw, itemKey := range a.forwardKeys {
+		if itemKey == key && fw != nil && fw.Context == current {
+			return fw, nil, forwardFailure{}, false
+		}
+	}
+	for _, request := range a.forwardStarting {
+		if request.Key == key && request.Context == current {
+			copy := request
+			return nil, &copy, forwardFailure{}, false
+		}
+	}
+	failure, failed := a.forwardFailed[key]
+	return nil, nil, failure, failed
 }
 
 func (a *App) forwardPorts() (uint16, uint16, error) {
 	local, err := strconv.ParseUint(strings.TrimSpace(a.forwardLocal), 10, 16)
 	if err != nil || local == 0 {
-		return 0, 0, fmt.Errorf("local port must be a number")
+		return 0, 0, fmt.Errorf("local port must be between 1 and 65535")
 	}
 	remote, err := strconv.ParseUint(strings.TrimSpace(a.forwardRemote), 10, 16)
 	if err != nil || remote == 0 {
-		return 0, 0, fmt.Errorf("remote port must be a number")
+		return 0, 0, fmt.Errorf("remote port must be between 1 and 65535")
 	}
 	return uint16(local), uint16(remote), nil
 }
 
 func (a *App) stopForward(fw *cluster.Forward) {
-	if fw != nil {
+	if fw != nil && fw.Context == a.session.Current() {
 		fw.Stop()
 	}
+	a.invalidate()
+}
+
+func (a *App) removeForward(fw *cluster.Forward) {
 	a.mu.Lock()
 	next := make([]*cluster.Forward, 0, len(a.forwards))
 	for _, item := range a.forwards {
@@ -399,6 +618,7 @@ func (a *App) stopForward(fw *cluster.Forward) {
 		}
 	}
 	a.forwards = next
+	delete(a.forwardKeys, fw)
 	a.mu.Unlock()
 	a.invalidate()
 }
@@ -528,10 +748,8 @@ func (a *App) snapshotLocked(id string) listSnap {
 
 func (a *App) liveRowsLocked(id string) ([]string, []listRow) {
 	switch {
-	case id == "pods":
-		return podTable(a.pods, podUsageMap(a.usage))
 	case id == "port-forwards":
-		return forwardTable(a.forwards)
+		return forwardTableForContext(a.forwards, a.current)
 	case isControllerScreen(id):
 		return controllerTable(id, a.workloadObjects, time.Now())
 	default:
@@ -766,21 +984,23 @@ func workloadSlice(items map[string]runtime.Object) []runtime.Object {
 	return out
 }
 
-func forwardTable(items []*cluster.Forward) ([]string, []listRow) {
+// forwardTableForContext lists the forwards this process runs in
+// contextName; "" lists every context's.
+func forwardTableForContext(items []*cluster.Forward, contextName string) ([]string, []listRow) {
 	out := make([]listRow, 0, len(items))
 	for _, fw := range items {
-		if fw == nil {
+		if fw == nil || (contextName != "" && fw.Context != contextName) {
 			continue
 		}
 		out = append(out, listRow{
-			Cells:     []string{fw.Namespace, fw.Pod, strconv.Itoa(int(fw.Local)), strconv.Itoa(int(fw.Remote))},
+			Cells:     []string{fw.Context, fw.Namespace, fw.Pod, strconv.Itoa(int(fw.Local)), strconv.Itoa(int(fw.Remote)), fw.Status()},
 			Namespace: fw.Namespace,
 			Name:      fw.Pod,
 			Identity:  cluster.Identity{Kind: "Forward", Namespace: fw.Namespace, Name: fw.Pod},
 			Forward:   fw,
 		})
 	}
-	return []string{"Namespace", "Pod", "Local", "Remote"}, out
+	return []string{"Context", "Namespace", "Pod", "Local", "Remote", "Status"}, out
 }
 
 func istioKindName(id string) string {

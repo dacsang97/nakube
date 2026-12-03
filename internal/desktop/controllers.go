@@ -256,45 +256,6 @@ func sortRows(rows []listRow) {
 	})
 }
 
-// podColumns are the Pods table headings, Lens order.
-func podColumns() []string {
-	return []string{"Namespace", "Name", "Status", "Ready", "Restarts", "CPU", "Memory", "Node", "QoS", "Controlled By", "Age"}
-}
-
-// podTable builds the Pods table from the watch. CPU and memory come from
-// metrics-server and read as an em dash when a pod has no sample.
-func podTable(pods map[string]*corev1.Pod, usage map[string]cluster.PodUsage) ([]string, []listRow) {
-	gvr := workloadKind("pods").GVR
-	now := time.Now()
-	out := make([]listRow, 0, len(pods))
-	for _, pod := range pods {
-		if pod == nil {
-			continue
-		}
-		cpu, mem := podUsageCells(usage, pod.Namespace, pod.Name)
-		out = append(out, listRow{
-			Cells: []string{
-				pod.Namespace,
-				pod.Name,
-				podStatusReason(pod),
-				readyCount(pod),
-				strconv.Itoa(int(podRestarts(pod))),
-				cpu,
-				mem,
-				orDash(pod.Spec.NodeName),
-				orDash(string(pod.Status.QOSClass)),
-				controlledBy(pod),
-				ageCell(pod.CreationTimestamp, now),
-			},
-			Namespace: pod.Namespace,
-			Name:      pod.Name,
-			Identity:  cluster.Identity{GVR: gvr, Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name},
-		})
-	}
-	sortRows(out)
-	return podColumns(), out
-}
-
 // podStatusReason is what kubectl prints as STATUS: a terminating pod, a
 // failing init container, then the last container's waiting or terminated
 // reason, then the pod reason, then the phase.
@@ -342,36 +303,6 @@ func podRestarts(pod *corev1.Pod) int32 {
 		n += cs.RestartCount
 	}
 	return n
-}
-
-func controlledBy(pod *corev1.Pod) string {
-	if ref := metav1.GetControllerOf(pod); ref != nil {
-		return ref.Kind + "/" + ref.Name
-	}
-	return dash
-}
-
-// podUsageMap indexes the latest metrics by namespace/name. An unavailable
-// metrics API yields a nil map, so every cell reads as an em dash.
-func podUsageMap(usage cluster.Usage) map[string]cluster.PodUsage {
-	if !usage.Available || len(usage.Pods) == 0 {
-		return nil
-	}
-	out := make(map[string]cluster.PodUsage, len(usage.Pods))
-	for _, pod := range usage.Pods {
-		out[pod.Namespace+"/"+pod.Name] = pod
-	}
-	return out
-}
-
-// podUsageCells formats one pod's sample. A pod the API omitted shows an
-// em dash, not a zero.
-func podUsageCells(usage map[string]cluster.PodUsage, namespace, name string) (string, string) {
-	pod, ok := usage[namespace+"/"+name]
-	if !ok {
-		return dash, dash
-	}
-	return kit.MilliText(pod.CPUMilli), kit.ByteText(pod.MemoryBytes)
 }
 
 func readyCount(pod *corev1.Pod) string {

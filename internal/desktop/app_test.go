@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	lucide "github.com/opengoui/icons/name"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,14 +22,14 @@ import (
 	"github.com/dacsang97/nakube/internal/views/overview"
 )
 
-func TestSidebarOmitsDiagramAndFlux(t *testing.T) {
+func TestSidebarIDsAreUniqueCompleteAndOmitResourceDiagram(t *testing.T) {
 	ids := SidebarIDs()
 	if len(ids) == 0 {
 		t.Fatal("empty sidebar")
 	}
 	seen := map[string]bool{}
 	for _, id := range ids {
-		if id == "resource-diagram" || id == "flux" || strings.Contains(id, "flux") {
+		if id == "resource-diagram" {
 			t.Fatalf("forbidden sidebar id %s", id)
 		}
 		if seen[id] {
@@ -388,11 +388,45 @@ func TestEmptyContextView(t *testing.T) {
 	if !tt.HasText("no kube context is configured") {
 		t.Fatalf("texts %q", tt.Texts())
 	}
-	if !tt.HasText("NaKube") || !tt.HasText("Overview") || !tt.HasText("Workloads") || !tt.HasText("Pods") {
+	if _, ok := tt.Find("NaKube"); ok {
+		t.Fatalf("sidebar header still static title, texts %q", tt.Texts())
+	}
+	if _, ok := tt.Find("No context"); !ok {
+		t.Fatalf("missing No context header, texts %q", tt.Texts())
+	}
+	if !tt.HasText("Overview") || !tt.HasText("Workloads") || !tt.HasText("Pods") {
 		t.Fatalf("missing menu, texts %q", tt.Texts())
 	}
 	if !tt.HasText("metrics unavailable") {
 		t.Fatalf("missing metrics card, texts %q", tt.Texts())
+	}
+}
+
+func TestSideHeaderNoList(t *testing.T) {
+	a := New(cluster.NewSession())
+	a.contexts = nil
+	a.current = "dev"
+	tt := ui.NewTester(a.view, 1100, 720)
+	if _, ok := tt.Find("dev"); !ok {
+		t.Fatalf("missing active context, texts %q", tt.Texts())
+	}
+	if _, ok := tt.Find("CONTEXTS"); ok {
+		t.Fatalf("contexts section drawn without contexts, texts %q", tt.Texts())
+	}
+}
+
+func TestRailListsContexts(t *testing.T) {
+	a := New(cluster.NewSession())
+	a.contexts = []string{"dev", "prod"}
+	a.current = "dev"
+	tt := ui.NewTester(a.view, 1100, 720)
+	for _, name := range []string{"dev", "prod"} {
+		if _, ok := tt.Find(name); !ok {
+			t.Fatalf("rail misses context %q (label), texts %q", name, tt.Texts())
+		}
+	}
+	if tt.HasText("CONTEXTS") {
+		t.Fatalf("sidebar contexts section survived the move, texts %q", tt.Texts())
 	}
 }
 
@@ -408,17 +442,361 @@ func TestMenuSearchFilters(t *testing.T) {
 	}
 }
 
-func TestCatalogPage(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	// client-go pins the recommended kubeconfig path at init, so HOME alone
-	// does not isolate the catalog from the developer's own ~/.kube/config.
-	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
-	a := New(cluster.NewSession())
-	a.router.Push("/catalog")
+func TestSwitchContextRefreshesList(t *testing.T) {
+	dir := t.TempDir()
+	kubeconfig := filepath.Join(dir, "config")
+	body := `
+apiVersion: v1
+kind: Config
+current-context: a
+contexts:
+- name: a
+  context:
+    cluster: c
+    user: u
+- name: b
+  context:
+    cluster: c
+    user: u
+clusters:
+- name: c
+  cluster:
+    server: https://127.0.0.1:6443
+users:
+- name: u
+  user:
+    token: test-token-not-for-logs
+`
+	if err := os.WriteFile(kubeconfig, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kubeconfig)
+
+	s := cluster.NewSession()
+	// Keep Use from writing the picked context into the real per-user state
+	// file; the app reads that file at startup.
+	s.SetStatePath(filepath.Join(dir, "state", "context"))
+	a := New(s)
+	a.contexts = []string{"gone-1", "gone-2"}
+	a.current = "gone-1"
+	a.switchContext("b")
+	// switchContext runs Use on a goroutine; poll briefly for completion.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a.mu.Lock()
+		cur := a.current
+		names := append([]string(nil), a.contexts...)
+		a.mu.Unlock()
+		if cur == "b" {
+			if len(names) == 0 {
+				t.Fatalf("context list left stale-empty after switch")
+			}
+			for _, gone := range []string{"gone-1", "gone-2"} {
+				for _, name := range names {
+					if name == gone {
+						t.Fatalf("stale context %q survived switch: %v", gone, names)
+					}
+				}
+			}
+			has := func(want string) bool {
+				for _, name := range names {
+					if name == want {
+						return true
+					}
+				}
+				return false
+			}
+			if !has("a") || !has("b") {
+				t.Fatalf("contexts not reloaded from session: %v", names)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("switch did not complete")
+}
+
+func TestRailContextClickStaysOnPage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	kubeconfig := filepath.Join(dir, "kubeconfig")
+	fixture := `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://127.0.0.1:6443
+  name: c
+contexts:
+- context:
+    cluster: c
+    user: u
+  name: dev
+- context:
+    cluster: c
+    user: u
+  name: prod
+current-context: dev
+users:
+- name: u
+  user:
+    token: test-token-not-for-logs
+`
+	if err := os.WriteFile(kubeconfig, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kubeconfig) // wire fixture into loading rules (hermetic: file lives in t.TempDir)
+	s := cluster.NewSession()
+	s.SetStatePath(filepath.Join(dir, "state", "context"))
+	a := New(s)
+	a.contexts = []string{"dev", "prod"}
+	a.current = "dev"
+	a.router.Push("/pods")
 	tt := ui.NewTester(a.view, 1100, 720)
-	for _, want := range []string{"Catalog", "Done", "Add file", "Add pasted kubeconfig", "No contexts", "~/.kube"} {
+	if err := tt.Click("prod"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	switched := false
+	for time.Now().Before(deadline) && !switched {
+		a.mu.Lock()
+		switched = a.current == "prod"
+		a.mu.Unlock()
+		if !switched {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	a.mu.Lock()
+	current := a.current
+	a.mu.Unlock()
+	if current != "prod" {
+		t.Fatalf("context did not switch, current=%q", current)
+	}
+	if got := a.router.Path(); got != "/pods" {
+		t.Fatalf("router moved to %q, want /pods", got)
+	}
+}
+
+func TestSettingsCatalog(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("KUBECONFIG", filepath.Join(home, "missing"))
+	a := New(cluster.NewSession())
+	a.current = "prod"
+	a.contextInfos = []cluster.ContextInfo{{
+		Name: "prod", Cluster: "production", Namespace: "shop", Server: "https://prod.example",
+	}}
+	a.router.Push("/settings")
+	tt := ui.NewTester(a.view, 1100, 720)
+	for _, want := range []string{"Settings", "Catalog", "Manage Kubeconfigs", "Sync files", "Sync folder", "Paste kubeconfig", "Synced Items", "Built-in", "Contexts", "prod", "production · shop", "https://prod.example", "Current"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q, texts %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Paste kubeconfig"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Add kubeconfig") || !tt.HasText("Kubeconfig YAML") {
+		t.Fatalf("paste dialog missing, texts %q", tt.Texts())
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCatalogSourceAddAndRemovePersists(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("KUBECONFIG", filepath.Join(home, "missing"))
+	path := filepath.Join(t.TempDir(), "team.yaml")
+	body := `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://team.example
+  name: team
+contexts:
+- context:
+    cluster: team
+    user: member
+  name: team-context
+users:
+- name: member
+  user: {}
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := New(cluster.NewSession())
+	if err := a.addCatalogPaths([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readCatalog(a.session)
+	if err != nil || len(state.Files) != 1 || !sameCatalogPath(state.Files[0], path) {
+		t.Fatalf("catalog after add = %+v, err %v", state, err)
+	}
+	if len(a.contextInfos) != 1 || a.contextInfos[0].Name != "team-context" {
+		t.Fatalf("contexts after add = %+v", a.contextInfos)
+	}
+	if err := a.removeCatalogPath(path); err != nil {
+		t.Fatal(err)
+	}
+	state, err = readCatalog(a.session)
+	if err != nil || len(state.Files) != 0 {
+		t.Fatalf("catalog after remove = %+v, err %v", state, err)
+	}
+	if len(a.session.ExtraKubeconfigs()) != 0 {
+		t.Fatalf("session still loads %v", a.session.ExtraKubeconfigs())
+	}
+	for _, info := range a.contextInfos {
+		if info.Name == "team-context" {
+			t.Fatalf("removed context remains in %+v", a.contextInfos)
+		}
+	}
+}
+
+func TestCatalogRemovalKeepsOverlappingSourceLoaded(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("KUBECONFIG", filepath.Join(home, "missing"))
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shared.yaml")
+	body := `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://shared.example
+  name: shared
+contexts:
+- context:
+    cluster: shared
+    user: member
+  name: shared-context
+users:
+- name: member
+  user: {}
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := New(cluster.NewSession())
+	if err := a.addCatalogPaths([]string{dir, path}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.removeCatalogPath(dir); err != nil {
+		t.Fatal(err)
+	}
+	extra := a.session.ExtraKubeconfigs()
+	if len(extra) != 1 || !sameCatalogPath(extra[0], path) {
+		t.Fatalf("remaining kubeconfigs = %v", extra)
+	}
+	if len(a.contextInfos) != 1 || a.contextInfos[0].Name != "shared-context" {
+		t.Fatalf("remaining contexts = %+v", a.contextInfos)
+	}
+}
+
+func TestCatalogPasteImportsPrivateFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("KUBECONFIG", filepath.Join(home, "missing"))
+	a := New(cluster.NewSession())
+	body := `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://pasted.example
+  name: pasted
+contexts:
+- context:
+    cluster: pasted
+    user: pasted
+  name: pasted-context
+users:
+- name: pasted
+  user: {}
+`
+	if err := a.importCatalog(body); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readCatalog(a.session)
+	if err != nil || len(state.Files) != 1 {
+		t.Fatalf("catalog = %+v, err %v", state, err)
+	}
+	dir, err := catalogDir(a.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(state.Files[0], dir+string(filepath.Separator)) {
+		t.Fatalf("pasted kubeconfig stored outside private catalog: %s", state.Files[0])
+	}
+	info, err := os.Stat(state.Files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("pasted kubeconfig mode = %o", info.Mode().Perm())
+	}
+	if len(a.contextInfos) != 1 || a.contextInfos[0].Name != "pasted-context" {
+		t.Fatalf("contexts = %+v", a.contextInfos)
+	}
+}
+
+func TestEnsureCatalogKeepsPersistedFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	kubeconfig := filepath.Join(dir, "extra.yaml")
+	fixture := `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://127.0.0.1:6443
+  name: c
+contexts:
+- context:
+    cluster: c
+    user: u
+  name: side-ctx
+current-context: side-ctx
+users:
+- name: u
+  user:
+    token: test-token-not-for-logs
+`
+	if err := os.WriteFile(kubeconfig, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statePath, err := cluster.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catFile := filepath.Join(filepath.Dir(statePath), "catalog.json")
+	if err := os.MkdirAll(filepath.Dir(catFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"pins":["gone"],"files":["` + kubeconfig + `"]}`
+	if err := os.WriteFile(catFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := cluster.NewSession()
+	a := New(s)
+	a.ensureCatalog()
+	a.syncCatalog()
+	a.mu.Lock()
+	have := append([]string(nil), a.contexts...)
+	a.mu.Unlock()
+	for _, want := range []string{"side-ctx"} {
+		found := false
+		for _, name := range have {
+			if name == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("persisted file context %q missing, have %q", want, have)
 		}
 	}
 }
@@ -427,10 +805,57 @@ func TestSettingsPage(t *testing.T) {
 	a := New(cluster.NewSession())
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1100, 720)
-	for _, want := range []string{"Settings", "Appearance", "System", "Light", "Dark"} {
+	if err := tt.Click("Theme"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.router.Path(); got != "/settings" {
+		t.Fatalf("settings section changed router path to %q", got)
+	}
+	for _, want := range []string{"Settings", "Catalog", "Theme", "Na Kube Mobile", "Appearance", "System", "Light", "Dark"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q, texts %q", want, tt.Texts())
 		}
+	}
+	exactCount := func(want string) int {
+		count := 0
+		for _, text := range tt.Texts() {
+			if text == want {
+				count++
+			}
+		}
+		return count
+	}
+	if got := exactCount("Theme"); got < 2 {
+		t.Fatalf("theme tab title was not updated, count %d in %q", got, tt.Texts())
+	}
+	a.mobileAddress = "http://desktop.tailnet.ts.net:47623"
+	qr, err := mobilePairingBitmap("desktop.tailnet.ts.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mobileQR = qr
+	if err := tt.Click("Na Kube Mobile"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.router.Path(); got != "/settings" {
+		t.Fatalf("mobile section changed router path to %q", got)
+	}
+	for _, want := range []string{"Pair this computer", "Connect a phone on the same Tailscale network.", "Scan with Na Kube Mobile", a.mobileAddress} {
+		if !tt.HasText(want) {
+			t.Fatalf("mobile settings missing %q, texts %q", want, tt.Texts())
+		}
+	}
+	if got := exactCount("Na Kube Mobile"); got < 2 {
+		t.Fatalf("mobile tab title was not updated, count %d in %q", got, tt.Texts())
+	}
+	if err := tt.Click("Copy address"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != a.mobileAddress {
+		t.Fatalf("copied address %q", got)
+	}
+	if got := mobilePairingURL("desktop.tailnet.ts.net"); got != "nakube://connect?host=desktop.tailnet.ts.net&port=47623" {
+		t.Fatalf("pairing URL %q", got)
 	}
 	if _, ok := parseAppearance("nope"); ok {
 		t.Fatal("accepted an unknown appearance")
@@ -459,9 +884,6 @@ func TestSidebarIcons(t *testing.T) {
 	}
 	if len(seen) < 20 {
 		t.Fatalf("only %d distinct icons", len(seen))
-	}
-	if kit.Icon(lucide.Plus) == nil {
-		t.Fatal("the rail has no plus icon")
 	}
 }
 
@@ -494,3 +916,113 @@ func TestPublicErrorHidesToken(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestRailExpandedShowsShortNames(t *testing.T) {
+	exact := func(tt *ui.Tester, want string) bool {
+		for _, text := range tt.Texts() {
+			if text == want {
+				return true
+			}
+		}
+		return false
+	}
+	a := New(cluster.NewSession())
+	a.contexts = []string{"arn:aws:eks:ap-southeast-1:123456789012:cluster/prod", "kind-local"}
+	a.current = "kind-local"
+	tt := ui.NewTester(a.view, 1100, 720)
+	if exact(tt, "prod") || exact(tt, "Collapse contexts") {
+		t.Fatalf("compact rail drew context names, texts %q", tt.Texts())
+	}
+
+	a = New(cluster.NewSession())
+	a.contexts = []string{"arn:aws:eks:ap-southeast-1:123456789012:cluster/prod", "kind-local"}
+	a.current = "kind-local"
+	a.railExpanded = true
+	tt = ui.NewTester(a.view, 1100, 720)
+	for _, want := range []string{"prod", "kind-local", "Settings", "Collapse contexts"} {
+		if !exact(tt, want) {
+			t.Fatalf("expanded rail misses %q, texts %q", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("arn:aws:eks:ap-southeast-1:123456789012:cluster/prod"); !ok {
+		t.Fatalf("expanded row lost its full-name label")
+	}
+}
+
+func TestRailButtonsMeetDesktopHitArea(t *testing.T) {
+	a := New(cluster.NewSession())
+	a.contexts = []string{"dev"}
+	a.current = "dev"
+	tt := ui.NewTester(a.view, 1100, 720)
+	compact, ok := tt.Find("Expand contexts")
+	if !ok {
+		t.Fatal("compact rail toggle missing")
+	}
+	if compact.W < activitySlot || compact.H < activitySlot {
+		t.Fatalf("compact target is %gx%g, want at least %dx%d", compact.W, compact.H, activitySlot, activitySlot)
+	}
+
+	a.railExpanded = true
+	tt = ui.NewTester(a.view, 1100, 720)
+	expanded, ok := tt.Find("Collapse contexts")
+	if !ok {
+		t.Fatal("expanded rail toggle missing")
+	}
+	if expanded.H < activitySlot {
+		t.Fatalf("expanded target is %gpx high, want at least %dpx", expanded.H, activitySlot)
+	}
+}
+
+func TestRailDisambiguatesDuplicateShortNames(t *testing.T) {
+	a := New(cluster.NewSession())
+	a.contexts = []string{
+		"arn:aws:eks:ap-southeast-1:111111111111:cluster/prod",
+		"arn:aws:eks:us-east-1:222222222222:cluster/prod",
+	}
+	a.railExpanded = true
+	tt := ui.NewTester(a.view, 1100, 720)
+	for _, want := range []string{
+		"prod · ap-southeast-1 · 111111111111",
+		"prod · us-east-1 · 222222222222",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expanded rail misses disambiguated label %q, texts %q", want, tt.Texts())
+		}
+	}
+}
+
+func TestRailToggleSavesState(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	a := New(cluster.NewSession())
+	a.contexts = []string{"dev"}
+	a.current = "dev"
+	a.router.Push("/pods")
+	tt := ui.NewTester(a.view, 1100, 720)
+	if err := tt.Click("Expand contexts"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.railExpanded {
+		t.Fatal("click did not expand the rail")
+	}
+	if got := a.router.Path(); got != "/pods" {
+		t.Fatalf("toggle moved the router to %q", got)
+	}
+	path, err := railPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !readRail(path) {
+		t.Fatal("expanded state not saved")
+	}
+	b := New(cluster.NewSession())
+	b.RestoreRail()
+	if !b.railExpanded {
+		t.Fatal("restore lost the expanded state")
+	}
+	a.toggleRail()
+	if readRail(path) {
+		t.Fatal("collapsed state not saved")
+	}
+}

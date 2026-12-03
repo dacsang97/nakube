@@ -90,6 +90,14 @@ func StatePath() (string, error) {
 	return filepath.Join(dir, "nakube", "context"), nil
 }
 
+// SetStatePath overrides the file Use writes. Tests call it so a switch in
+// a test session never touches the real per-user state file.
+func (s *Session) SetStatePath(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.statePath = path
+}
+
 // ReadSelectedContext reads the context name Use wrote. ok is false when the
 // file is absent or empty. The error never includes file contents.
 func ReadSelectedContext(path string) (string, bool, error) {
@@ -269,6 +277,21 @@ func (s *Session) Clientset() (kubernetes.Interface, error) {
 func (s *Session) dynamicClient() (dynamic.Interface, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.dyn == nil {
+		return nil, ErrNoContext
+	}
+	return s.dyn, nil
+}
+
+// dynamicClientForContext atomically verifies the selected context and
+// captures its client. The returned client remains bound to that context if
+// the desktop switches the Session while a request is in flight.
+func (s *Session) dynamicClientForContext(expected string) (dynamic.Interface, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.name != expected {
+		return nil, errors.New("kube context changed before the environment update")
+	}
 	if s.dyn == nil {
 		return nil, ErrNoContext
 	}

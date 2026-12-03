@@ -114,33 +114,6 @@ func TestPodStatusReasonPrecedence(t *testing.T) {
 	}
 }
 
-func TestPodTableCells(t *testing.T) {
-	isController := true
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "api-1", OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "api-7", Controller: &isController}}},
-		Spec:       corev1.PodSpec{NodeName: "n1"},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning, QOSClass: corev1.PodQOSBurstable, ContainerStatuses: []corev1.ContainerStatus{
-			{Ready: true, RestartCount: 2}, {Ready: false, RestartCount: 3},
-		}},
-	}
-	bare := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "bare"}}
-	cols, rows := podTable(map[string]*corev1.Pod{"a": pod, "b": bare}, nil)
-	want := map[string]map[string]string{
-		"api-1": {"Status": "Running", "Ready": "1/2", "Restarts": "5", "Node": "n1", "QoS": "Burstable", "Controlled By": "ReplicaSet/api-7"},
-		"bare":  {"Node": "—", "QoS": "—", "Controlled By": "—", "Age": "—", "Restarts": "0"},
-	}
-	for _, row := range rows {
-		for col, w := range want[row.Name] {
-			if got := cell(t, cols, row, col); got != w {
-				t.Errorf("%s %s = %q, want %q", row.Name, col, got, w)
-			}
-		}
-	}
-	if got := placeholderColumns("pods"); !slices.Equal(got, cols) {
-		t.Fatalf("pods skeleton columns %v differ from the table %v", got, cols)
-	}
-}
-
 func TestTableListRowsLayout(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	table := &cluster.ResourceTable{
@@ -165,4 +138,14 @@ func TestTableListRowsLayout(t *testing.T) {
 	if rows[0].Identity != (cluster.Identity{GVR: gvr, Kind: "Secret", Namespace: "web", Name: "a"}) {
 		t.Fatalf("identity = %+v", rows[0].Identity)
 	}
+}
+
+// cell reads one named column of a row.
+func cell(t *testing.T, cols []string, row listRow, name string) string {
+	t.Helper()
+	i := slices.Index(cols, name)
+	if i < 0 || i >= len(row.Cells) {
+		t.Fatalf("no %q column in %v", name, cols)
+	}
+	return row.Cells[i]
 }

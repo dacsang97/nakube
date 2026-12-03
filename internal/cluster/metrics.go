@@ -38,12 +38,12 @@ type ContainerUsage struct {
 
 // Usage is cluster CPU and memory from metrics-server. Available is false
 // when the API is missing. Callers must not invent a number in that case.
+// Pod samples are read apart, by PodUsages.
 type Usage struct {
 	Available   bool
 	CPUMilli    int64
 	MemoryBytes int64
 	Nodes       []NodeUsage
-	Pods        []PodUsage
 }
 
 // Usage reports node metrics. A missing metrics API returns Available false
@@ -75,33 +75,7 @@ func (s *Session) Usage(ctx context.Context) (Usage, error) {
 		nodes = append(nodes, NodeUsage{Name: item.Name, CPUMilli: nCPU, MemoryBytes: nMem})
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
-	usage := Usage{Available: true, CPUMilli: cpu, MemoryBytes: mem, Nodes: nodes}
-	pods, err := s.podUsage(ctx, mc)
-	if err != nil {
-		return usage, nil
-	}
-	usage.Pods = pods
-	return usage, nil
-}
-
-// podUsage lists every pod's sample. A namespace-scoped failure returns the
-// error, so a partial list never stands in for the whole cluster.
-func (s *Session) podUsage(ctx context.Context, mc *metricsclient.Clientset) ([]PodUsage, error) {
-	list, err := mc.MetricsV1beta1().PodMetricses(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	pods := make([]PodUsage, 0, len(list.Items))
-	for i := range list.Items {
-		pods = append(pods, podUsageFrom(&list.Items[i]))
-	}
-	sort.Slice(pods, func(i, j int) bool {
-		if pods[i].Namespace == pods[j].Namespace {
-			return pods[i].Name < pods[j].Name
-		}
-		return pods[i].Namespace < pods[j].Namespace
-	})
-	return pods, nil
+	return Usage{Available: true, CPUMilli: cpu, MemoryBytes: mem, Nodes: nodes}, nil
 }
 
 // podUsageFrom sums one pod's containers. Containers are sorted by name. A
@@ -119,6 +93,65 @@ func podUsageFrom(item *metricsv1beta1.PodMetrics) PodUsage {
 		out.Containers = append(out.Containers, ContainerUsage{Name: container.Name, CPUMilli: cpu, MemoryBytes: mem})
 	}
 	sort.Slice(out.Containers, func(i, j int) bool { return out.Containers[i].Name < out.Containers[j].Name })
+	return out
+}
+
+// PodUsages reports pod metrics in every namespace, keyed "namespace/name".
+// An account that may not list them cluster wide reads each of fallback
+// instead, skipping a namespace it may not read either. A pod the API
+// omitted is absent. A missing metrics API returns false and a nil error.
+func (s *Session) PodUsages(ctx context.Context, fallback []string) (map[string]PodUsage, bool, error) {
+	cfg, err := s.RESTConfig()
+	if err != nil {
+		return nil, false, err
+	}
+	mc, err := metricsclient.NewForConfig(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+	return readPodUsages(ctx, mc, fallback)
+}
+
+func readPodUsages(ctx context.Context, mc metricsclient.Interface, fallback []string) (map[string]PodUsage, bool, error) {
+	list, err := mc.MetricsV1beta1().PodMetricses(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	switch {
+	case err == nil:
+		return podUsages(list), true, nil
+	case MetricsAPIMissing(err):
+		return nil, false, nil
+	case !apierrors.IsForbidden(err) || len(fallback) == 0:
+		return nil, false, err
+	}
+	out := map[string]PodUsage{}
+	read := false
+	for _, ns := range fallback {
+		list, nerr := mc.MetricsV1beta1().PodMetricses(ns).List(ctx, metav1.ListOptions{})
+		if MetricsAPIMissing(nerr) {
+			return nil, false, nil
+		}
+		if apierrors.IsForbidden(nerr) {
+			continue
+		}
+		if nerr != nil {
+			return nil, false, nerr
+		}
+		read = true
+		for k, v := range podUsages(list) {
+			out[k] = v
+		}
+	}
+	if !read {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+func podUsages(list *metricsv1beta1.PodMetricsList) map[string]PodUsage {
+	out := make(map[string]PodUsage, len(list.Items))
+	for i := range list.Items {
+		item := &list.Items[i]
+		out[item.Namespace+"/"+item.Name] = podUsageFrom(item)
+	}
 	return out
 }
 

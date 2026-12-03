@@ -27,14 +27,12 @@ func TestNamespaceFilterAppliesToEveryBuilder(t *testing.T) {
 	a.current = "dev"
 	a.catalogNamespaces = map[string][]string{"dev": {"web"}}
 	for _, ns := range []string{"web", "db"} {
-		a.pods[ns+"/p"] = &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "p"}}
 		a.workloadObjects["Deployment/"+ns+"/d"] = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "d"}}
 	}
 	a.listID = "configmaps"
 	a.listRows = []listRow{{Namespace: "web", Name: "c"}, {Namespace: "db", Name: "c"}}
 
 	a.mu.Lock()
-	pods := a.snapshotLocked("pods").rows
 	deps := a.snapshotLocked("deployments").rows
 	cms := a.snapshotLocked("configmaps").rows
 	objs := a.filterObjectsLocked([]runtime.Object{
@@ -48,7 +46,7 @@ func TestNamespaceFilterAppliesToEveryBuilder(t *testing.T) {
 	})
 	a.mu.Unlock()
 
-	for name, got := range map[string][]listRow{"pods": pods, "deployments": deps, "configmaps": cms} {
+	for name, got := range map[string][]listRow{"deployments": deps, "configmaps": cms} {
 		if names := rowNames(got); len(names) != 1 || !strings.HasPrefix(names[0], "web/") {
 			t.Errorf("%s rows = %v, want only web", name, names)
 		}
@@ -60,7 +58,7 @@ func TestNamespaceFilterAppliesToEveryBuilder(t *testing.T) {
 	// Another context has its own (empty) selection: everything shows.
 	a.current = "prod"
 	a.mu.Lock()
-	all := a.snapshotLocked("pods").rows
+	all := a.snapshotLocked("deployments").rows
 	a.mu.Unlock()
 	if len(all) != 2 {
 		t.Fatalf("prod rows = %v", rowNames(all))
@@ -142,14 +140,14 @@ func podsScreen(t *testing.T, n int) (*App, *ui.Tester) {
 
 func TestPodsNamespaceSelectorKeepsTableVisible(t *testing.T) {
 	_, few := podsScreen(t, 0)
-	// Rows sort by namespace: db's pod is first.
-	want, ok := few.Find("pg-0")
+	// Rows sort by name: web's api-0 is first.
+	want, ok := few.Find("api-0")
 	if !ok {
 		t.Fatalf("no pod row: %q", few.Texts())
 	}
 
 	a, tt := podsScreen(t, 100)
-	row, ok := tt.Find("pg-0")
+	row, ok := tt.Find("api-0")
 	if !ok || row.Y != want.Y {
 		t.Fatalf("first pod row at %v with 102 namespaces, %v with 2", row, want)
 	}

@@ -64,11 +64,13 @@ type App struct {
 	dragID  string
 	dragAcc float32
 
-	selected   string
-	appearance Appearance
-	contexts   []string
-	current    string
-	errText    string
+	selected      string
+	appearance    Appearance
+	contexts      []string
+	contextLabels []string
+	contextInfos  []cluster.ContextInfo
+	current       string
+	errText       string
 
 	pods            map[string]*corev1.Pod
 	nodes           map[string]*corev1.Node
@@ -91,22 +93,45 @@ type App struct {
 	// Cancel before it closes, "" when none does.
 	closePrompt string
 
-	mode         string
-	row          int
-	logLines     []LogLine
-	logFilter    string
-	logFollow    bool
-	logPod       string
-	logGen       int
-	logLoading   bool
-	logCancel    context.CancelFunc
-	logList      *ui.ListState
-	execTerm     *terminal.Terminal
-	execConn     io.Closer
-	execErr      string
-	yaml         *yamlScreen
-	forwards     []*cluster.Forward
-	secretReveal bool
+	mode            string
+	row             int
+	logLines        []LogLine
+	logFilter       string
+	logFollow       bool
+	logPod          string
+	logGen          int
+	logLoading      bool
+	logCancel       context.CancelFunc
+	logList         *ui.ListState
+	execTerm        *terminal.Terminal
+	execConn        io.Closer
+	execErr         string
+	yaml            *yamlScreen
+	forwards        []*cluster.Forward
+	forwardStarting map[uint16]forwardRequest
+	forwardKeys     map[*cluster.Forward]string
+	forwardFailed   map[string]forwardFailure
+	forwardEdit     string
+	forwardSeq      uint64
+	secretReveal    bool
+
+	portForwardRun func(context.Context, string, string, string, uint16, uint16) (*cluster.Forward, error)
+	openExternal   func(string) error
+	contextUse     func(context.Context, string) error
+
+	podEnvPod       string
+	podEnvContainer string
+	podEnvInit      bool
+	podEnvName      string
+	podEnvValue     string
+	podEnvEditing   string
+	podEnvBusy      bool
+	podEnvErr       string
+	podEnvGen       uint64
+	podEnvBusyGen   uint64
+	podEnvContext   string
+	podEnvSwitching bool
+	podEnvMutate    podEnvMutator
 
 	// The front tab's shell: its pod, the container it is attached to (""
 	// while the default is read), and a generation that drops a stale
@@ -151,6 +176,8 @@ type App struct {
 	argoClustersReady bool
 
 	listGen           int
+	nsPaletteOpen     bool
+	nsPaletteQuery    string
 	listID            string
 	listLoading       bool
 	listErr           string
@@ -168,12 +195,17 @@ type App struct {
 	detailCopiedKey   string
 	detailCopiedUntil time.Time
 	catalogLoaded     bool
-	catalogSynced     time.Time
-	catalogPins       []string
 	catalogFiles      []string
+	catalogKinds      map[string]string
+	catalogDefault    string
 	catalogErr        string
-	addPath           string
-	paste             *editor.State
+	catalogBusy       bool
+	catalogPasteOpen  bool
+	catalogPaste      string
+
+	mobileAddress string
+	mobileErr     string
+	mobileQR      *ui.Bitmap
 
 	sidebarWidth float32
 	sideDrag     float32
@@ -181,6 +213,26 @@ type App struct {
 	// the default.
 	detailWidth float32
 	menuQuery   string
+
+	railExpanded bool
+	settingsPage string
+
+	metricsCache  map[metricsKey]*metricsEntry
+	metricsUI     metricsBlock
+	metricsShown  metricsShown
+	metricsFetch  metricsFetcher
+	promFound     map[string]promFound
+	promOverrides map[string]string
+	promLoaded    bool
+	promDraft     string
+	promDraftFor  string
+	promErr       string
+	promErrFor    string
+
+	podUsage      map[string]cluster.PodUsage
+	podUsageBusy  bool
+	podUsageGen   int
+	podUsageFetch podUsageFetcher
 
 	watchCancel   context.CancelFunc
 	metricsCancel context.CancelFunc
@@ -275,6 +327,7 @@ func New(session *cluster.Session) *App {
 		router:          ui.NewRouter("/overview"),
 		selected:        "overview",
 		appearance:      DefaultAppearance(),
+		settingsPage:    "catalog",
 		pods:            map[string]*corev1.Pod{},
 		nodes:           map[string]*corev1.Node{},
 		namespaces:      map[string]*corev1.Namespace{},
@@ -284,7 +337,13 @@ func New(session *cluster.Session) *App {
 		scaleTo:         "1",
 		forwardLocal:    "8080",
 		forwardRemote:   "80",
+		forwardStarting: map[uint16]forwardRequest{},
+		forwardKeys:     map[*cluster.Forward]string{},
+		forwardFailed:   map[string]forwardFailure{},
 		rollbackRev:     "1",
+		podEnvMutate:    session.SetContainerEnv,
+		contextUse:      session.Use,
+		openExternal:    mygo.Shell.OpenExternal,
 		helmNamespace:   "default",
 		overviewRole:    overview.Worker,
 		overviewMetric:  overview.CPU,
@@ -350,15 +409,23 @@ func (a *App) Bootstrap(ctx context.Context) {
 }
 
 func (a *App) loadContexts() {
-	names, _, err := a.session.Contexts()
+	infos, _, err := a.session.ContextInfos()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil {
 		a.errText = publicError(err)
 		a.contexts = nil
+		a.contextLabels = nil
+		a.contextInfos = nil
 		return
 	}
+	names := make([]string, len(infos))
+	for i := range infos {
+		names[i] = infos[i].Name
+	}
 	a.contexts = names
+	a.contextLabels = contextDisplayNames(names)
+	a.contextInfos = infos
 	a.current = a.session.Current()
 }
 
@@ -381,6 +448,8 @@ func (a *App) startWatch(ctx context.Context) {
 	a.seen = map[string]bool{}
 	a.watchSettled = false
 	a.metricsSeen = false
+	a.forgetMetricsLocked()
+	a.forgetPodUsageLocked()
 	a.mu.Unlock()
 	a.invalidate()
 	if err := a.session.Watch(wctx, a.onWatch); err != nil {
@@ -410,8 +479,10 @@ func (a *App) restartMetrics(ctx context.Context) context.Context {
 	return mctx
 }
 
-// pollMetrics samples every 15 seconds until ctx ends. A sample that returns
-// after cancellation is dropped, so an old context cannot overwrite a new one.
+// pollMetrics samples every 15 seconds until ctx ends: node usage, and pod
+// usage through ensurePodUsageLocked, which the Pods list and the drawer's
+// Metrics read. A sample that returns after cancellation is dropped, so an
+// old context cannot overwrite a new one.
 func (a *App) pollMetrics(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -423,6 +494,9 @@ func (a *App) pollMetrics(ctx context.Context) {
 			return
 		}
 		a.noteUsage(usage, err)
+		a.mu.Lock()
+		a.ensurePodUsageLocked(time.Now(), podNamespaces(a.pods))
+		a.mu.Unlock()
 		a.invalidate()
 		select {
 		case <-ctx.Done():
@@ -448,7 +522,6 @@ func (a *App) noteUsage(usage cluster.Usage, err error) {
 		Nodes: append([]cluster.NodeUsage(nil), usage.Nodes...),
 	})
 	a.samples = overview.Trim(a.samples, time.Now())
-	a.notePodUsageLocked(usage, time.Now())
 }
 
 func (a *App) onWatch(ev cluster.WatchEvent) {
@@ -541,24 +614,70 @@ func (a *App) setErr(msg string) {
 }
 
 func (a *App) switchContext(name string) {
-	if name == "" || name == a.session.Current() {
+	oldContext := a.session.Current()
+	if name == "" || name == oldContext {
 		return
 	}
+	a.mu.Lock()
+	a.podEnvSwitching = true
+	a.mu.Unlock()
+	a.invalidate()
 	go func() {
-		if err := a.session.Use(context.Background(), name); err != nil {
-			a.setErr(publicError(err))
+		if err := a.contextUse(context.Background(), name); err != nil {
+			a.mu.Lock()
+			a.podEnvSwitching = false
+			a.errText = publicError(err)
+			a.mu.Unlock()
+			a.invalidate()
 			return
 		}
+		a.deactivateContextForwards(oldContext)
 		a.mu.Lock()
 		a.current = name
+		a.podEnvSwitching = false
+		a.resetPodEnvironmentStateLocked()
+		a.forwardEdit = ""
 		a.errText = ""
 		a.mu.Unlock()
+		a.loadContexts()
 		a.startWatch(context.Background())
 		a.onContextOpened()
 		a.refreshMetrics(context.Background())
 		a.loadList(a.Selected())
 		a.invalidate()
 	}()
+}
+
+func (a *App) deactivateContextForwards(contextName string) {
+	a.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(a.forwardStarting))
+	for _, request := range a.forwardStarting {
+		if request.Context == contextName && request.Cancel != nil {
+			cancels = append(cancels, request.Cancel)
+		}
+	}
+	forwards := make([]*cluster.Forward, 0, len(a.forwards))
+	for _, fw := range a.forwards {
+		if fw != nil && fw.Context == contextName {
+			forwards = append(forwards, fw)
+		}
+	}
+	prefix := contextName + "|"
+	for key := range a.forwardFailed {
+		if strings.HasPrefix(key, prefix) {
+			delete(a.forwardFailed, key)
+		}
+	}
+	if strings.HasPrefix(a.forwardEdit, prefix) {
+		a.forwardEdit = ""
+	}
+	a.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	for _, fw := range forwards {
+		fw.Stop()
+	}
 }
 
 // View draws the window. It applies the coalesced snapshot on the frame.
@@ -577,6 +696,8 @@ func (a *App) view(c *ui.Context) {
 	snap := overview.From(a.nodes, a.pods, a.events, a.usage, a.usageErr, time.Now())
 	samples := append([]overview.Sample(nil), a.samples...)
 	current := a.current
+	contexts := a.contexts
+	contextLabels := a.contextLabels
 	errText := a.errText
 	confirm := a.confirm
 	a.mu.Unlock()
@@ -587,8 +708,8 @@ func (a *App) view(c *ui.Context) {
 	shell := ui.Row(c).Fill().AlignItems(ui.Stretch).Background(shellBackdrop(t)).Padding(shellGap).Gap(shellGap)
 	shell.Children(func() {
 		ui.Row(c).Shrink(0).FillHeight().Radius(shellRadius).Clip().Background(t.Surface).Border(1, t.Border).Children(func() {
-			a.drawActivityBar(c, t, current)
-			a.drawSide(c, t)
+			a.drawActivityBar(c, t, current, contexts, contextLabels)
+			a.drawSide(c, t, current)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(kit.CardFace(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
 			a.drawTabs(c, t)
@@ -610,6 +731,7 @@ func (a *App) view(c *ui.Context) {
 		}
 	})
 	a.tabKeys(shell)
+	a.railKeys(shell)
 }
 
 func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, confirm *Confirm, shown overview.Snapshot, samples []overview.Sample, wait overview.Wait) {
@@ -627,11 +749,8 @@ func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, 
 		return
 	}
 	switch {
-	case r.Match("/catalog"):
-		r.Title("Catalog")
-		a.drawCatalog(c, t, current)
-	case r.Match("/settings"):
-		r.Title("Settings")
+	case screenID(a.router.Path()) == "settings":
+		r.Title(a.selectedSettingsTitle())
 		a.drawSettings(c, t)
 	case r.Match("/overview"), r.Match("/"):
 		r.Title("Overview")
@@ -657,6 +776,7 @@ func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, 
 		ui.Text(c, "Not found")
 	}
 	a.confirmDialog(c, t, confirm)
+	a.drawNamespacePalette(c, t)
 }
 
 func (a *App) kindReady(kind string) bool {
@@ -717,13 +837,6 @@ func (a *App) togglePage(path string) {
 		return
 	}
 	a.showScreen(id, true)
-}
-
-func (a *App) closeCatalog() {
-	a.ensureTabs()
-	if id, ok := a.tabs.byScreen("catalog"); ok {
-		a.closeTab(id)
-	}
 }
 
 func pagePath(id string) string {

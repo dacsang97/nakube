@@ -94,6 +94,9 @@ type Board struct {
 	State   *ui.ListState
 	Cell    func(c *ui.Context, row, col int)
 	Tools   func()
+	// OnCreate, when non-nil, shows a "+ Create" button at the end of the
+	// toolbar row.
+	OnCreate func()
 }
 
 // DrawBoard paints a board. It does not load, search, or sort the rows.
@@ -106,7 +109,7 @@ func DrawBoard(c *ui.Context, t *ui.Theme, b Board) Selection {
 				ui.Text(c, b.Count).TextColor(t.TextMuted)
 			}
 		})
-		if b.Query != nil || (len(b.Filters) > 0 && b.Filter != nil) || b.Tools != nil {
+		if b.Query != nil || (len(b.Filters) > 0 && b.Filter != nil) || b.Tools != nil || b.OnCreate != nil {
 			toolbar(c, b)
 		}
 		switch {
@@ -148,6 +151,9 @@ func toolbar(c *ui.Context, b Board) {
 		}
 		if len(b.Filters) > 0 && b.Filter != nil {
 			ui.Segmented(c, b.Filter, b.Filters...).Label("Filter")
+		}
+		if b.OnCreate != nil && ui.Button(c, "+ Create").Shrink(0).Clicked() {
+			b.OnCreate()
 		}
 	})
 }
@@ -204,32 +210,16 @@ func tableColumns(cols []Column) []ui.TableColumn {
 }
 
 func boardSkeleton(c *ui.Context, t *ui.Theme, cols []Column) {
-	titles := make([]string, len(cols))
-	for i, col := range cols {
-		titles[i] = col.Title
+	columns := tableColumns(cols)
+	if len(columns) == 0 {
+		columns = []ui.TableColumn{{}, {}, {}}
 	}
-	if len(titles) == 0 {
-		titles = []string{"", "", ""}
+	for i := range columns {
+		columns[i].Sortable = false
 	}
-	Status(c, "Loading").Children(func() {
-		ui.Row(c).Gap(16).Children(func() {
-			for _, title := range titles {
-				title := title
-				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-					if title != "" {
-						ui.Text(c, title).FontSize(12).TextColor(t.TextMuted).NoWrap()
-						return
-					}
-					Bar(c, t, 72, 12)
-				})
-			}
-		})
-		for range 6 {
-			ui.Row(c).Gap(16).Children(func() {
-				for range titles {
-					Bar(c, t, 72, 12)
-				}
-			})
-		}
+	Status(c, "Loading").MinHeight(0).Children(func() {
+		ui.Table(c, nil, columns, 6, func(_, _ int) {
+			Bar(c, t, 0, 12)
+		}).Grow(1).MinWidth(0).FillHeight()
 	})
 }

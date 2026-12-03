@@ -85,10 +85,10 @@ func podDetailApp(t *testing.T, width float32, w, h int) (*App, *ui.Tester) {
 	a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Pod", Object: pod})
 	a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Pod", Object: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "db-0"}}})
 	a.events["prod/e1"] = event("prod", "e1", "Pod", "prod", "web-abc-1", "p1", time.Now())
-	a.usage = cluster.Usage{Available: true, Pods: []cluster.PodUsage{{
+	a.podUsage = map[string]cluster.PodUsage{"prod/web-abc-1": {
 		Namespace: "prod", Name: "web-abc-1", CPUMilli: 9, MemoryBytes: 50 << 20,
 		Containers: []cluster.ContainerUsage{{Name: "app", CPUMilli: 6, MemoryBytes: 30 << 20}, {Name: longContainer, CPUMilli: 3, MemoryBytes: 20 << 20}},
-	}}}
+	}}
 	a.router.Push("/pods")
 	tt := ui.NewTester(a.view, w, h)
 	if err := tt.Click("web-abc-1"); err != nil {
@@ -170,11 +170,8 @@ func TestCloseXKeepsSelectionAndRowReopens(t *testing.T) {
 		t.Fatal("X left the drawer open")
 	}
 	mustFind(t, tt, "+ Create")
-	a.mu.Lock()
-	row, ok := a.selectedRowLocked("pods")
-	a.mu.Unlock()
-	if !ok || row.Name != "web-abc-1" {
-		t.Fatalf("selection after close = %+v, %v", row, ok)
+	if a.listKey != "prod/web-abc-1" {
+		t.Fatalf("selection after close = %q", a.listKey)
 	}
 	// A plain click on the row still chosen opens it again.
 	if err := tt.Click("web-abc-1"); err != nil {
@@ -406,8 +403,10 @@ func TestPodMetricsChartOrLatestReading(t *testing.T) {
 	if !slices.Contains(drawerTexts(t, tt), "CPU 9m · Memory 50.0 Mi") {
 		t.Fatalf("no latest reading before history: %v", drawerTexts(t, tt))
 	}
-	a.noteUsage(a.usage, nil)
-	a.noteUsage(a.usage, nil)
+	a.mu.Lock()
+	a.notePodUsageLocked(a.podUsage, time.Now().Add(-time.Minute))
+	a.notePodUsageLocked(a.podUsage, time.Now())
+	a.mu.Unlock()
 	tt.Frame()
 	for _, want := range []string{"Metrics range", "CPU chart", "Memory chart"} {
 		mustFind(t, tt, want)

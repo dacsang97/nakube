@@ -31,7 +31,7 @@ func (a *App) drawPodContainers(c *ui.Context, t *ui.Theme, namespace, name stri
 		return
 	}
 	a.mu.Lock()
-	usage := podUsageMap(a.usage)
+	usage := a.podUsage
 	a.mu.Unlock()
 	d := a.panelDensity(c)
 	id := cluster.Identity{Kind: "Pod", Namespace: namespace, Name: name}
@@ -52,7 +52,8 @@ func (a *App) drawPodContainers(c *ui.Context, t *ui.Theme, namespace, name stri
 // drawContainerBlock is one container: a status dot and its name, which
 // wraps and is never cut, with Logs and Shell; its usage; then its
 // properties: Status, Image, Ports with Forward…, Environment and Mounts as
-// disclosures, Requests and Limits.
+// disclosures, Requests and Limits. The pod's Environment section edits the
+// variables through the pod's rollout owner.
 func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod cluster.Identity, spec corev1.Container, status *corev1.ContainerStatus, usage map[string]cluster.PodUsage) {
 	ready := status != nil && status.Ready
 	state, tone := containerState(status)
@@ -97,8 +98,10 @@ func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod 
 	})
 }
 
-// portsProp lists a container's ports as links that forward them, with
-// Forward… for the first at the row's end, as Lens does.
+// portsProp lists a container's ports, a TCP one as a link that forwards
+// it at once, with Forward… for the first at the row's end, as Lens does;
+// Forward… opens its form, for the local port, under Port Forwards. Either
+// forward's state shows there.
 func (a *App) portsProp(pod cluster.Identity, spec corev1.Container) kit.Prop {
 	if len(spec.Ports) == 0 {
 		return kit.Prop{Key: "Ports"}
@@ -110,24 +113,34 @@ func (a *App) portsProp(pod cluster.Identity, spec corev1.Container) kit.Prop {
 		}
 		return text
 	}
-	forward := func(p corev1.ContainerPort) {
-		port := strconv.Itoa(int(p.ContainerPort))
-		a.forwardLocal, a.forwardRemote = port, port
-		a.runAction(listRow{Namespace: pod.Namespace, Name: pod.Name, Identity: mustIdentity("Pod", pod.Namespace, pod.Name)}, "forward")
+	lr := listRow{Namespace: pod.Namespace, Name: pod.Name, Identity: mustIdentity("Pod", pod.Namespace, pod.Name)}
+	var first uint16
+	for _, p := range spec.Ports {
+		if remote, ok := forwardablePort(p); ok {
+			first = remote
+			break
+		}
 	}
-	return kit.Prop{
+	prop := kit.Prop{
 		Key: "Ports",
 		Body: func(c *ui.Context, th *ui.Theme) {
 			for _, p := range spec.Ports {
-				kit.Link(c, th, t(p), func() { forward(p) })
-			}
-		},
-		After: func(c *ui.Context, _ *ui.Theme) {
-			if ui.PrimaryButton(c, "Forward…").Label("Forward " + spec.Name).Clicked() {
-				forward(spec.Ports[0])
+				if remote, ok := forwardablePort(p); ok {
+					kit.Link(c, th, t(p), func() { a.forwardPodPort(lr, remote) })
+				} else {
+					ui.Text(c, t(p))
+				}
 			}
 		},
 	}
+	if first != 0 {
+		prop.After = func(c *ui.Context, _ *ui.Theme) {
+			if ui.PrimaryButton(c, "Forward…").Label("Forward " + spec.Name).Clicked() {
+				a.beginForwardEdit(a.podForwardKey(lr, first), first, false)
+			}
+		}
+	}
+	return prop
 }
 
 // mountsProp shows each mount's path as code, then where it comes from.

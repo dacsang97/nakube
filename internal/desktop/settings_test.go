@@ -68,6 +68,7 @@ func waitRepos(t *testing.T, a *App, ok func(names []string, errText string) boo
 func TestSettingsRepoLifecycle(t *testing.T) {
 	url := helmRepoEnv(t)
 	a := isolatedApp(t)
+	a.settingsPage = "helm"
 	tt := ui.NewTester(func(c *ui.Context) { a.drawSettings(c, c.Theme()) }, 1000, 900)
 	waitRepos(t, a, func(n []string, e string) bool { return len(n) == 0 && e == "" })
 	if !tt.HasText("Repositories") {
