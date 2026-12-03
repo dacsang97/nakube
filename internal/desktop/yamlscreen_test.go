@@ -81,8 +81,10 @@ func TestMaskedSecretBlocksDryRunAndApply(t *testing.T) {
 	}
 	a := isolatedApp(t)
 	body := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: ns\ndata:\n  password: \"***\"\n"
-	screen := &yamlScreen{Identity: cluster.Identity{Kind: "Secret", Namespace: "ns", Name: "db"}, State: newYAMLState(body), Loaded: body,
-		Confirm: YAMLConfirm{Open: true, Identity: cluster.Identity{Kind: "Secret", Namespace: "ns", Name: "db"}}}
+	screen := &yamlScreen{
+		Identity: cluster.Identity{Kind: "Secret", Namespace: "ns", Name: "db"}, State: newYAMLState(body), Loaded: body,
+		Confirm: YAMLConfirm{Open: true, Identity: cluster.Identity{Kind: "Secret", Namespace: "ns", Name: "db"}},
+	}
 	yamlEditor(t, a, screen)
 
 	tt := ui.NewTester(func(c *ui.Context) { a.drawYAML(c, c.Theme()) }, 1000, 700)
@@ -178,7 +180,7 @@ func TestCreateMultiDocPreviewsInOrder(t *testing.T) {
 	dryRunAll = func(_ *cluster.Session, _ context.Context, body string) ([]cluster.ApplyPreview, error) {
 		docs, err := cluster.SplitDocuments(body)
 		if err != nil || len(docs) != 2 {
-			return nil, fmt.Errorf("docs = %d, %v", len(docs), err)
+			return nil, fmt.Errorf("docs = %d, %w", len(docs), err)
 		}
 		return []cluster.ApplyPreview{
 			{Identity: first, Action: "create", Predicted: "kind: Namespace\n"},

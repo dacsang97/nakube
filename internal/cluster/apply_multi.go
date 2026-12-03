@@ -81,12 +81,12 @@ func (s *Session) ApplyAll(ctx context.Context, ids []Identity, body string) (in
 		return 0, fmt.Errorf("YAML has %d documents but %d were confirmed", len(docs), len(ids))
 	}
 	prepared := make([]*applyDoc, len(docs))
-	for i, doc := range docs {
-		p, err := s.prepareApply(doc)
+	for i, id := range ids {
+		p, err := s.prepareApply(docs[i])
 		if err != nil {
 			return 0, fmt.Errorf("document %d: %w", i, err)
 		}
-		if err := identityMatches(ids[i], p.obj, p.gvk.Kind); err != nil {
+		if err := identityMatches(id, p.obj, p.gvk.Kind); err != nil {
 			return 0, fmt.Errorf("document %d: %w", i, err)
 		}
 		prepared[i] = p

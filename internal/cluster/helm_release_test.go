@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -116,7 +117,7 @@ func TestHelmUpgradeEmptyChartReusesDeployedChart(t *testing.T) {
 func TestHelmUpgradeEmptyChartWithoutContext(t *testing.T) {
 	failOnHelmWrite(t)
 	_, err := NewSession().HelmUpgrade(context.Background(), HelmRequest{Release: "shop", Namespace: "ns", DryRun: true})
-	if err != ErrNoContext {
+	if !errors.Is(err, ErrNoContext) {
 		t.Fatalf("err = %v, want ErrNoContext", err)
 	}
 }

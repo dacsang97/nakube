@@ -70,7 +70,7 @@ func (s *Session) cordon(ctx context.Context, node string, unschedulable, dryRun
 	}
 	if err, patchErr := h.PatchOrReplaceWithContext(ctx, cs, dryRun); err != nil {
 		if patchErr != nil {
-			return fmt.Errorf("cordon %s: %w (patch: %v)", node, err, patchErr)
+			return fmt.Errorf("cordon %s: %w (patch: %w)", node, err, patchErr)
 		}
 		return fmt.Errorf("cordon %s: %w", node, err)
 	}

@@ -49,8 +49,8 @@ func (f *fakePodAPI) execQueries() []url.Values {
 }
 
 func (f *fakePodAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch p := r.URL.Path; {
-	case p == "/api/v1/namespaces/shop/pods/web-0/exec":
+	switch p := r.URL.Path; p {
+	case "/api/v1/namespaces/shop/pods/web-0/exec":
 		f.mu.Lock()
 		f.execs = append(f.execs, r.URL.Query())
 		f.mu.Unlock()
@@ -59,23 +59,23 @@ func (f *fakePodAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Status:   metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden,
 			Message: "exec refused by the test server",
 		})
-	case p == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+	case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
 		serveJSON(w, http.StatusCreated, map[string]any{
 			"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
 			"status": map[string]any{"allowed": true},
 		})
-	case p == "/api/v1/namespaces/shop/pods/web-0":
+	case "/api/v1/namespaces/shop/pods/web-0":
 		pod := twoContainerPod("shop", "web-0")
 		pod.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"}
 		serveJSON(w, http.StatusOK, pod)
-	case p == "/api/v1/namespaces/shop/pods/broken/log":
+	case "/api/v1/namespaces/shop/pods/broken/log":
 		f.record(r)
 		serveJSON(w, http.StatusBadRequest, metav1.Status{
 			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
 			Status:   metav1.StatusFailure, Code: http.StatusBadRequest, Reason: metav1.StatusReasonBadRequest,
 			Message: `container "app" in pod "broken" is waiting to start: ContainerCreating`,
 		})
-	case p == "/api/v1/namespaces/shop/pods/web-0/log":
+	case "/api/v1/namespaces/shop/pods/web-0/log":
 		f.record(r)
 		q := r.URL.Query()
 		w.Header().Set("Content-Type", "text/plain")

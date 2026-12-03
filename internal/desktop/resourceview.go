@@ -343,8 +343,8 @@ func (a *App) firstPort(id cluster.Identity) (string, bool) {
 // drawDetailPage is the drawer's one page of sections for id's kind.
 func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, row listRow, cols []string, found bool, d kit.Density) {
 	now := time.Now()
-	switch {
-	case id.Kind == "Pod":
+	switch id.Kind {
+	case "Pod":
 		pod := a.podFor(id.Namespace, id.Name)
 		if pod == nil {
 			a.drawMissing(c, t, id, rowFacts(cols, row, found, false), d)
@@ -360,7 +360,7 @@ func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, ro
 			kit.Heading(c, t, "Tolerations")
 			kit.Codes(c, t, lines)
 		}
-	case id.Kind == "Node", id.Kind == "Namespace", id.Kind == "Event":
+	case "Node", "Namespace", "Event":
 		detail, ok := a.inspectDetail(id, now)
 		if !ok {
 			a.drawMissing(c, t, id, nil, d)
@@ -369,7 +369,7 @@ func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, ro
 		kit.Heading(c, t, "Properties")
 		kit.DetailBody(c, t, detail, nil, d)
 		a.drawPodsSection(c, t, id)
-	case id.Kind == "Release":
+	case "Release":
 		rev := 0
 		if found && len(row.Cells) > 3 {
 			rev, _ = strconv.Atoi(row.Cells[3])
@@ -379,7 +379,7 @@ func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, ro
 		kit.Facts(c, t, rowFacts(cols, row, found, false), d)
 		a.drawReleaseSections(c, t, id, d)
 		return
-	case id.Kind == "Forward":
+	case "Forward":
 		kit.Heading(c, t, "Properties")
 		kit.Facts(c, t, rowFacts(cols, row, found, false), d)
 		a.drawForwardOpen(c, t, row.Forward)

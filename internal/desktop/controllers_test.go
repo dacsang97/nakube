@@ -42,16 +42,28 @@ func TestControllerTableColumnsAndUnknowns(t *testing.T) {
 		name string
 		want map[string]string
 	}{
-		{"deployments", []string{"Namespace", "Name", "Pods", "Replicas", "Age", "Conditions"}, "api",
-			map[string]string{"Pods": "2/—", "Replicas": "—", "Age": "2h", "Conditions": "Available"}},
+		{
+			"deployments",
+			[]string{"Namespace", "Name", "Pods", "Replicas", "Age", "Conditions"},
+			"api",
+			map[string]string{"Pods": "2/—", "Replicas": "—", "Age": "2h", "Conditions": "Available"},
+		},
 		{"deployments", nil, "bare", map[string]string{"Pods": "0/3", "Replicas": "3", "Age": "—", "Conditions": "—"}},
 		{"statefulsets", []string{"Namespace", "Name", "Pods", "Replicas", "Age"}, "db", map[string]string{"Pods": "1/1", "Replicas": "1"}},
-		{"daemonsets", []string{"Namespace", "Name", "Desired", "Current", "Ready", "Node Selector", "Age"}, "agent",
-			map[string]string{"Desired": "1", "Current": "1", "Ready": "0", "Node Selector": "—"}},
+		{
+			"daemonsets",
+			[]string{"Namespace", "Name", "Desired", "Current", "Ready", "Node Selector", "Age"},
+			"agent",
+			map[string]string{"Desired": "1", "Current": "1", "Ready": "0", "Node Selector": "—"},
+		},
 		{"replicasets", []string{"Namespace", "Name", "Desired", "Current", "Ready", "Age"}, "api-7", map[string]string{"Desired": "—", "Current": "2", "Ready": "1"}},
 		{"jobs", []string{"Namespace", "Name", "Completions", "Conditions", "Age"}, "report", map[string]string{"Completions": "1/—", "Conditions": "—"}},
-		{"cronjobs", []string{"Namespace", "Name", "Schedule", "Suspend", "Active", "Last Schedule", "Age"}, "nightly",
-			map[string]string{"Schedule": "0 3 * * *", "Suspend": "False", "Active": "0", "Last Schedule": "—"}},
+		{
+			"cronjobs",
+			[]string{"Namespace", "Name", "Schedule", "Suspend", "Active", "Last Schedule", "Age"},
+			"nightly",
+			map[string]string{"Schedule": "0 3 * * *", "Suspend": "False", "Active": "0", "Last Schedule": "—"},
+		},
 	}
 	for _, tc := range cases {
 		cols, rows := controllerTable(tc.id, objects, now)

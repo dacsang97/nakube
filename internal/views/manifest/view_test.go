@@ -126,8 +126,10 @@ func TestToolbarSavesEditableAndHidesSaveWhenReadOnly(t *testing.T) {
 }
 
 func TestStatusBarPlacesErrorsAndShowsSuccess(t *testing.T) {
-	p := Page{State: &editor.State{Buffer: editor.NewBuffer("a: b\nc: [\n")}, Kind: "ConfigMap", Name: "x",
-		Err: "Invalid YAML: did not find expected node content", ErrLine: 2, ErrColumn: 4}
+	p := Page{
+		State: &editor.State{Buffer: editor.NewBuffer("a: b\nc: [\n")}, Kind: "ConfigMap", Name: "x",
+		Err: "Invalid YAML: did not find expected node content", ErrLine: 2, ErrColumn: 4,
+	}
 	tt := ui.NewTester(func(c *ui.Context) { Draw(c, c.Theme(), p) }, 1000, 600)
 	if !tt.HasText("Line 2, column 4: Invalid YAML") {
 		t.Fatalf("error without its place: %v", tt.Texts())

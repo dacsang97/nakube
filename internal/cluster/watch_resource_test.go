@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -164,7 +165,7 @@ func TestUseStopsResourceWatches(t *testing.T) {
 }
 
 func TestWatchResourceNeedsContextAndCallback(t *testing.T) {
-	if _, err := NewSession().WatchResource(context.Background(), secretsGVR, "", func() {}); err != ErrNoContext {
+	if _, err := NewSession().WatchResource(context.Background(), secretsGVR, "", func() {}); !errors.Is(err, ErrNoContext) {
 		t.Fatalf("err = %v, want ErrNoContext", err)
 	}
 	s := &Session{cfg: &rest.Config{Host: "https://fake"}}

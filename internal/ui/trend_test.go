@@ -74,7 +74,7 @@ func TestTrendDrawsAContinuousLine(t *testing.T) {
 	}
 }
 
-func near(a uint32, b uint32) bool {
+func near(a, b uint32) bool {
 	d := int(a) - int(b)
 	return d > -24 && d < 24
 }
