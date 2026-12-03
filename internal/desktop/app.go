@@ -189,7 +189,10 @@ type App struct {
 	// its table (the drawer closing) for the keyboard focus (keys.go).
 	focusSearch, focusList bool
 	// drawerFocused is whether the drawer held the focus in the last build.
-	drawerFocused     bool
+	drawerFocused bool
+	// drawerBack is whether Alt+← asked the drawer to go back in this
+	// build (drawerBackKeys).
+	drawerBack        bool
 	listID            string
 	listLoading       bool
 	listErr           string
@@ -724,6 +727,10 @@ func (a *App) view(c *ui.Context) {
 		kit.FocusTable(c)
 	}
 	a.focusSearch, a.focusList = false, false
+	// Alt+← is the drawer's Back; outside macOS the router has it go back
+	// in its own history too (drawerBackKeys).
+	backKeys := a.drawerBackKeys()
+	a.drawerBack = backKeys && c.Shortcut(ui.Alt, ui.KeyLeft)
 
 	t := c.Theme()
 	shell := ui.Row(c).Fill().AlignItems(ui.Stretch).Background(shellBackdrop(t)).Padding(shellGap).Gap(shellGap)
@@ -741,6 +748,9 @@ func (a *App) view(c *ui.Context) {
 					ui.Text(c, errText).TextColor(t.Danger)
 				}
 				a.router.View(c, func(r *ui.Route) {
+					if backKeys && r.Page().Shortcut(ui.Alt, ui.KeyLeft) {
+						a.drawerBack = true
+					}
 					a.drawPage(c, t, r, current, confirm, snap, samples, wait)
 				})
 			})

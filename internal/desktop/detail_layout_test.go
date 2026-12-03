@@ -323,28 +323,47 @@ func TestPropertiesLinksChipsAndDisclosures(t *testing.T) {
 		t.Fatal("the Ports row repeats Forward…")
 	}
 	// The Namespace value is a link to the namespace: click it where the
-	// value column starts.
-	row := mustFind(t, tt, "Namespace row")
-	tt.ClickAt(row.X+kit.FactKeyWidth(kit.DensityMedium)+8+6, row.Y+row.H/2)
+	// value column starts, past the key column ("Created" is a key of the
+	// same table), which is as wide as the platform's font needs.
+	row, key := mustFind(t, tt, "Namespace row"), mustFind(t, tt, "Created")
+	tt.ClickAt(key.X+key.W+8+6, row.Y+row.H/2)
 	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1", "Namespace: prod"}) {
 		t.Fatalf("namespace link: history = %v", got)
 	}
 }
 
+// The drawer's properties table is the table of the drawer's own density:
+// its key column is FactKeyWidth (112 narrow, 140 medium), or as wide as
+// the table's widest key needs (Props), which the platform's font decides
+// ("Service Account" is 99px in macOS's font, 114px in DejaVu Sans on
+// Linux, so 116 there at 300). The want is the same rows laid out by Props
+// alone at that density.
 func TestDrawerLaysOutForItsOwnWidth(t *testing.T) {
+	var keys []float32
 	for _, tc := range []struct {
 		width float32
-		key   float32
-	}{{300, 112}, {560, 140}} {
-		_, tt := podDetailApp(t, tc.width, 1568, 882)
+		d     kit.Density
+	}{{300, kit.DensityNarrow}, {560, kit.DensityMedium}} {
+		a, tt := podDetailApp(t, tc.width, 1568, 882)
 		drawer := mustFind(t, tt, "Resource details")
 		if drawer.W != tc.width {
 			t.Fatalf("drawer is %v wide, want %v", drawer.W, tc.width)
 		}
-		created := mustFind(t, tt, "Created")
-		if created.W != tc.key {
-			t.Fatalf("at %v the key column is %v, want %v", tc.width, created.W, tc.key)
+		props := a.podProps(a.podFor("prod", "web-abc-1"), time.Now())
+		alone := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Width(tc.width).Children(func() { kit.Props(c, c.Theme(), props, tc.d) })
+		}, int(tc.width), 882)
+		want := mustFind(t, alone, "Created").W
+		if want < kit.FactKeyWidth(tc.d) {
+			t.Fatalf("density %v: Props' key column is %v, under FactKeyWidth %v", tc.d, want, kit.FactKeyWidth(tc.d))
 		}
+		if created := mustFind(t, tt, "Created"); created.W != want {
+			t.Fatalf("at %v the key column is %v, want %v (density %v)", tc.width, created.W, want, tc.d)
+		}
+		keys = append(keys, want)
+	}
+	if keys[0] == keys[1] {
+		t.Fatalf("the narrow and medium key columns are both %v: the widths do not tell the densities apart", keys[0])
 	}
 }
 

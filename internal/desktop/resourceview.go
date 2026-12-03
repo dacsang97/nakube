@@ -223,6 +223,24 @@ func kindIcon(kind string) *ui.SVG {
 	return IconFor(kindScreen(kind))
 }
 
+// drawerBackKeys reports whether this build takes Alt+←, the drawer's
+// Back, for drawResourceDrawer: the front tab is a list with an object
+// open and no dialog over it. Outside macOS mygo's Router takes Alt+← for
+// Back in its history, which the tabs never fill (syncRouter replaces), so
+// view asks for the key ahead of the router twice: from the window, before
+// the router's own window-wide shortcut, for a focus outside the router
+// (the drawer, the sidebar), and from the router's page, inside the
+// router's element, for a focus in the list. Asking only while the drawer
+// is open leaves Alt+← to the page's own elements (a terminal) otherwise.
+func (a *App) drawerBackKeys() bool {
+	if a.tabs.Screen(a.active) == "" || a.activeDetail() != nil || a.mode != "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.nav) > 0 && (a.confirm == nil || !a.confirm.Open)
+}
+
 // drawResourceDrawer draws the front tab's drawer beside screen's list.
 func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 	id, ok := a.navTop()
@@ -233,7 +251,7 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 	confirmOpen := a.confirm != nil && a.confirm.Open
 	depth := len(a.nav)
 	a.mu.Unlock()
-	if !confirmOpen && (c.Shortcut(0, ui.KeyEscape) || c.Shortcut(ui.Alt, ui.KeyLeft)) {
+	if !confirmOpen && (c.Shortcut(0, ui.KeyEscape) || a.drawerBack) {
 		// The focus in the drawer goes back to the list, not nowhere.
 		a.focusList = a.drawerFocused
 		a.navBack()

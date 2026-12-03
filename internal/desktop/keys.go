@@ -27,7 +27,8 @@ import (
 //	Escape               close the drawer, a popover, the palette or the
 //	                     editor's prompt (drawResourceDrawer and the
 //	                     overlays' own)
-//	Alt+←                back in the drawer (drawResourceDrawer)
+//	Alt+←                back in the drawer, ahead of the router's own
+//	                     Back outside macOS (drawerBackKeys)
 //	Cmd+S                apply the YAML editor (manifest)
 //	Tab / Shift+Tab      the focus: rail, sidebar search, sidebar items,
 //	                     list header, table, drawer

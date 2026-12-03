@@ -214,7 +214,9 @@ func TestArrowsAndEnterAfterClickOpensDrawer(t *testing.T) {
 }
 
 // Back (Alt+← or the button) and Close leave the keyboard on the list:
-// Enter opens the chosen row again.
+// Enter opens the chosen row again. Alt+← goes back from the drawer and
+// from the list, around which, outside macOS, the router takes the key for
+// its own Back too (drawerBackKeys).
 func TestBackAndCloseKeepTheKeyboardOnTheList(t *testing.T) {
 	a, tt := podDetailApp(t, 0, 1568, 882)
 	if err := tt.Click("web-abc"); err != nil {
@@ -226,6 +228,17 @@ func TestBackAndCloseKeepTheKeyboardOnTheList(t *testing.T) {
 	tt.Key(ui.Alt, ui.KeyLeft)
 	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
 		t.Fatalf("Alt+Left: %v", got)
+	}
+	for _, from := range []string{"the drawer", "the list"} {
+		tt.Key(ui.Alt, ui.KeyLeft)
+		if drawerOpen(tt) || len(navIDs(a)) != 0 || a.router.Path() != "/pods" {
+			t.Fatalf("Alt+Left from %s: drawer open %v, history %v, page %q", from, drawerOpen(tt), navIDs(a), a.router.Path())
+		}
+		// The keyboard is on the list, where Enter opens the row again.
+		tt.Key(0, ui.KeyEnter)
+		if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) || !drawerOpen(tt) {
+			t.Fatalf("Enter after Alt+Left from %s: %v", from, got)
+		}
 	}
 	if err := tt.Click("web-abc"); err != nil {
 		t.Fatal(err)
