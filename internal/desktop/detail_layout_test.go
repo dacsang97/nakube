@@ -400,15 +400,20 @@ func TestDestructiveActionsAreTinted(t *testing.T) {
 
 func TestPodMetricsChartOrLatestReading(t *testing.T) {
 	a, tt := podDetailApp(t, 0, 1568, 3000)
-	if !slices.Contains(drawerTexts(t, tt), "CPU 9m · Memory 50.0 Mi") {
-		t.Fatalf("no latest reading before history: %v", drawerTexts(t, tt))
+	// Before any history the latest reading charts as a first point, its
+	// values in the legends.
+	texts := drawerTexts(t, tt)
+	for _, want := range []string{"9 mCPU", "50.0 Mi", "Collecting metrics — first reading"} {
+		if !slices.Contains(texts, want) {
+			t.Fatalf("no %q before history: %v", want, texts)
+		}
 	}
 	a.mu.Lock()
 	a.notePodUsageLocked(a.podUsage, time.Now().Add(-time.Minute))
 	a.notePodUsageLocked(a.podUsage, time.Now())
 	a.mu.Unlock()
 	tt.Frame()
-	for _, want := range []string{"Metrics range", "CPU chart", "Memory chart"} {
+	for _, want := range []string{"Metrics range", "CPU Usage chart", "Memory chart"} {
 		mustFind(t, tt, want)
 	}
 }
@@ -589,7 +594,9 @@ func TestDrawerTitleCopiesName(t *testing.T) {
 // drag over a code chip selects its text, Cmd+C copies the selection, and
 // a drag from one value into the next row selects across both.
 func TestDrawerTextSelectsAndCopies(t *testing.T) {
-	_, tt := podDetailApp(t, 0, 1568, 882)
+	// Tall enough that the rows dragged over sit clear of the drawer's
+	// bottom edge, where a drag scrolls, under the Metrics charts.
+	_, tt := podDetailApp(t, 0, 1568, 1100)
 	// The value sits past the key column and the row's gap.
 	key := mustFind(t, tt, "QoS Class")
 	x, y := key.X+key.W+8+6, key.Y+key.H/2

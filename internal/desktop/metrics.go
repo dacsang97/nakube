@@ -67,14 +67,14 @@ type promFound struct {
 // metricsFetcher runs the queries for one key. Tests replace it.
 type metricsFetcher func(ctx context.Context, key metricsKey) metrics.View
 
-// drawPodMetrics is the drawer's Metrics section for a pod. With
-// Prometheus in the context it is the Prometheus block: CPU, memory,
-// network and filesystem over 1h to 7d, with requests and limits, fetched
-// when its chart is missing or older than metricsEvery. Until one is found,
-// or without one, it is the metrics-server readings this window has taken
-// (drawPodUsageTrend), with a line saying why there is no Prometheus.
+// drawPodMetrics is the drawer's Metrics section for a pod: its heading
+// row, with the range at the right, then the charts. With Prometheus in the
+// context it is the Prometheus block: CPU, memory, network and filesystem
+// over 1h to 7d, with requests and limits, fetched when its chart is
+// missing or older than metricsEvery. Until one is found, or without one,
+// it is the metrics-server readings this window has taken
+// (drawPodUsageTrend), with a note saying why there is no Prometheus.
 func (a *App) drawPodMetrics(c *ui.Context, t *ui.Theme, id cluster.Identity) {
-	kit.Heading(c, t, "Metrics")
 	b := &a.metricsUI
 	contextName := a.session.Current()
 	if target := contextName + "\x00" + id.Namespace + "/" + id.Name; b.target != target {
@@ -83,18 +83,24 @@ func (a *App) drawPodMetrics(c *ui.Context, t *ui.Theme, id cluster.Identity) {
 	key := metricsKey{Context: contextName, Namespace: id.Namespace, Pod: id.Name, Tab: b.tab, Range: b.rng}
 	view := a.metricsView(key, time.Now())
 	if ready, why := a.promReady(contextName, view); !ready {
-		a.drawPodUsageTrend(c, t, id)
-		if why != "" {
-			ui.Text(c, why).FontSize(12).TextColor(t.TextMuted)
-		}
+		a.drawPodUsageTrend(c, t, id, why)
 		return
 	}
 	tab, rng := b.tab, b.rng
-	metrics.Draw(c, t, view, &b.tab, &b.rng, &b.hover, metricsIcons())
+	kit.HeadingRow(c, t, "Metrics", func() { metrics.DrawRange(c, t, &b.rng) })
+	metrics.Draw(c, t, view, &b.tab, &b.hover, metricsIcons())
 	if b.tab != tab || b.rng != rng {
 		b.hover = -1
 		a.invalidate()
 	}
+}
+
+// openSettingsPage shows Settings at page, as a Metrics note's "Settings"
+// link does.
+func (a *App) openSettingsPage(page string) {
+	a.settingsPage = page
+	a.openPage("settings")
+	a.invalidate()
 }
 
 // promReady reports whether the context has a Prometheus to chart from: it
@@ -131,12 +137,12 @@ type podSample struct {
 // metrics-server fallback offers.
 const podHistoryKeep = time.Hour
 
-// metricsRanges are the metrics-server fallback's time ranges.
-var metricsRanges = []overview.Window{
-	{Label: "5m", Dur: 5 * time.Minute},
-	{Label: "15m", Dur: 15 * time.Minute},
-	{Label: "1h", Dur: time.Hour},
-}
+// metricsRangeLabels and metricsRangeSpans are the metrics-server
+// fallback's time ranges.
+var (
+	metricsRangeLabels = []string{"5m", "15m", "1h"}
+	metricsRangeSpans  = []time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour}
+)
 
 // notePodUsageLocked records each pod's reading and drops those older than
 // podHistoryKeep. Callers hold a.mu.
@@ -162,30 +168,40 @@ func (a *App) notePodUsageLocked(usage map[string]cluster.PodUsage, now time.Tim
 	}
 }
 
-// drawPodUsageTrend charts a pod's metrics-server CPU and memory over the
-// chosen range once there are readings to chart, else the latest reading.
-func (a *App) drawPodUsageTrend(c *ui.Context, t *ui.Theme, id cluster.Identity) {
-	key := id.Namespace + "/" + id.Name
-	a.mu.Lock()
-	history := append([]podSample(nil), a.podHistory[key]...)
-	latest, known := a.podUsage[key]
-	a.mu.Unlock()
-	if len(history) < 2 {
-		if !known {
-			ui.Text(c, "Metrics are not available for this pod.").TextColor(t.TextMuted)
-			return
-		}
-		ui.Text(c, "CPU "+kit.MilliText(latest.CPUMilli)+" · Memory "+kit.ByteText(latest.MemoryBytes))
-		return
-	}
-	labels := make([]string, len(metricsRanges))
-	for i, w := range metricsRanges {
-		labels[i] = w.Label
-	}
-	ui.Segmented(c, &a.metricsRange, labels...).Label("Metrics range")
-	rng := metricsRanges[min(max(a.metricsRange, 0), len(metricsRanges)-1)]
+// drawPodUsageTrend is the Metrics section from metrics-server: the
+// heading with the range, then the pod's CPU and memory over it. Readings
+// that have only just begun still chart, and say so (kit.Trend). Without
+// any it says why. why, when not "", is the note on Prometheus.
+func (a *App) drawPodUsageTrend(c *ui.Context, t *ui.Theme, id cluster.Identity, why string) {
 	end := time.Now()
-	start := end.Add(-rng.Dur)
+	history := a.podReadings(id, end)
+	var trailing func()
+	if len(history) > 0 {
+		trailing = func() {
+			kit.RangeControl(c, t, &a.metricsRange, metricsRangeLabels, metricsRangeSpans).Label("Metrics range")
+		}
+	}
+	kit.HeadingRow(c, t, "Metrics", trailing)
+	ui.Column(c).Gap(16).MinWidth(0).Children(func() {
+		if len(history) == 0 {
+			ui.Column(c).Gap(4).MinWidth(0).Children(func() {
+				ui.Text(c, "No metrics yet").FontSize(13).FontWeight(500)
+				kit.Note(c, t, a.podMetricsReason(), "", nil)
+			})
+		} else {
+			a.drawPodUsageCharts(c, t, history, end)
+		}
+		if why != "" {
+			kit.Note(c, t, why, "Settings", func() { a.openSettingsPage("metrics") })
+		}
+	})
+}
+
+// drawPodUsageCharts charts history's CPU and memory over the chosen range
+// up to end.
+func (a *App) drawPodUsageCharts(c *ui.Context, t *ui.Theme, history []podSample, end time.Time) {
+	i := min(max(a.metricsRange, 0), len(metricsRangeSpans)-1)
+	start := end.Add(-metricsRangeSpans[i])
 	colors := kit.Colors()
 	for _, m := range []struct {
 		name   string
@@ -194,7 +210,7 @@ func (a *App) drawPodUsageTrend(c *ui.Context, t *ui.Theme, id cluster.Identity)
 		format func(float64) string
 		value  func(podSample) float64
 	}{
-		{"CPU", "CPU Usage", colors.CPU, overview.FormatMilli, func(s podSample) float64 { return float64(s.CPUMilli) }},
+		{"CPU", "CPU Usage", colors.CPU, func(v float64) string { return kit.CPUText(v / 1000) }, func(s podSample) float64 { return float64(s.CPUMilli) }},
 		{"Memory", "Memory", colors.Memory, overview.FormatBytes, func(s podSample) float64 { return float64(s.MemoryBytes) }},
 	} {
 		var samples []kit.Sample
@@ -207,13 +223,41 @@ func (a *App) drawPodUsageTrend(c *ui.Context, t *ui.Theme, id cluster.Identity)
 			samples = append(samples, kit.Sample{At: s.At, Value: v, OK: true})
 			hi = max(hi, v)
 		}
-		ui.Column(c).Gap(4).MinWidth(0).Label(m.name + " chart").Children(func() {
-			if len(samples) == 0 {
-				ui.Text(c, m.name+": no readings in this range").TextColor(t.TextMuted)
-				return
-			}
-			kit.Trend(c, t, m.legend, start, end, samples, hi*1.15, m.color, m.format)
-		})
+		if len(samples) == 0 {
+			ui.Text(c, "No "+m.name+" readings in this range").FontSize(12).TextColor(t.TextMuted)
+			continue
+		}
+		kit.Trend(c, t, m.legend, start, end, samples, hi*1.15, m.color, m.format)
+	}
+}
+
+// podReadings is the pod's metrics-server readings, oldest first: its
+// history, or before the first poll lands there, the latest reading as of
+// now. Without either it is nil.
+func (a *App) podReadings(id cluster.Identity, now time.Time) []podSample {
+	key := id.Namespace + "/" + id.Name
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if history := a.podHistory[key]; len(history) > 0 {
+		return append([]podSample(nil), history...)
+	}
+	if latest, ok := a.podUsage[key]; ok {
+		return []podSample{{At: now, CPUMilli: latest.CPUMilli, MemoryBytes: latest.MemoryBytes}}
+	}
+	return nil
+}
+
+// podMetricsReason says why a pod has no metrics-server reading.
+func (a *App) podMetricsReason() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case !a.metricsSeen:
+		return "Waiting for the first reading from metrics-server."
+	case a.usageErr != nil || !a.usage.Available:
+		return "metrics-server is not installed or not reachable in this context."
+	default:
+		return "metrics-server has no reading for this pod yet."
 	}
 }
 

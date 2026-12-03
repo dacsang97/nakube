@@ -1,6 +1,9 @@
 package metrics
 
 import (
+	"slices"
+	"time"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/dacsang97/nakube/internal/cluster"
@@ -10,12 +13,12 @@ import (
 // Icons are the tab glyphs. The desktop owns the icon set.
 type Icons map[string]*ui.SVG
 
-// Draw paints the block's controls and chart under the caller's Metrics
-// heading. tab, rng and hover are the reader's choices; the caller fetches
-// again when tab or rng changes.
-func Draw(c *ui.Context, t *ui.Theme, v View, tab, rng *string, hover *int, icons Icons) {
+// Draw paints the block's tabs and chart under the caller's Metrics
+// heading, whose row carries the range (DrawRange). tab and hover are the
+// reader's choices; the caller fetches again when tab changes.
+func Draw(c *ui.Context, t *ui.Theme, v View, tab *string, hover *int, icons Icons) {
 	ui.Column(c).Gap(10).MinWidth(0).Label("Prometheus metrics").Children(func() {
-		toolbar(c, t, tab, rng, hover, icons)
+		toolbar(c, t, tab, hover, icons)
 		if v.Source != "" {
 			ui.Text(c, "Displaying metrics from Prometheus: "+v.Source).FontSize(12).TextColor(t.TextMuted)
 		}
@@ -23,9 +26,22 @@ func Draw(c *ui.Context, t *ui.Theme, v View, tab, rng *string, hover *int, icon
 	})
 }
 
-func toolbar(c *ui.Context, t *ui.Theme, tab, rng *string, hover *int, icons Icons) {
+// DrawRange is the block's range choice, a compact control for the right
+// end of the caller's Metrics heading row. The caller fetches again when
+// *rng changes.
+func DrawRange(c *ui.Context, t *ui.Theme, rng *string) {
+	ranges := Ranges()
+	spans := make([]time.Duration, len(ranges))
+	for i, label := range ranges {
+		spans[i] = RangeDur(label)
+	}
+	i := max(slices.Index(ranges, *rng), 0)
+	kit.RangeControl(c, t, &i, ranges, spans).Label("Metrics range")
+	*rng = ranges[i]
+}
+
+func toolbar(c *ui.Context, t *ui.Theme, tab *string, hover *int, icons Icons) {
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Select(c, rng, Ranges()).Width(64).MinWidth(0).MinHeight(40).Label("Range").Tooltip("Time range")
 		ids := cluster.MetricTabs()
 		selected := 0
 		for i, id := range ids {

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 )
 
@@ -11,6 +12,26 @@ func MilliText(milli int64) string {
 		return strconv.FormatInt(milli/1000, 10)
 	}
 	return strconv.FormatInt(milli, 10) + "m"
+}
+
+// CPUText formats a CPU amount given in cores for a chart, with its unit
+// spelled out: "250 mCPU" under one core, else "1.5 cores". Kubernetes's
+// bare "250m" reads as minutes beside a "5m / 15m / 1h" range.
+func CPUText(cores float64) string {
+	switch {
+	case cores <= 0:
+		return "0"
+	case cores < 1:
+		m := cores * 1000
+		if m < 10 {
+			return strconv.FormatFloat(math.Round(m*10)/10, 'f', -1, 64) + " mCPU"
+		}
+		return strconv.Itoa(int(math.Round(m))) + " mCPU"
+	case cores == 1:
+		return "1 core"
+	default:
+		return strconv.FormatFloat(math.Round(cores*100)/100, 'f', -1, 64) + " cores"
+	}
 }
 
 // ByteText formats a byte count in binary units with one decimal.

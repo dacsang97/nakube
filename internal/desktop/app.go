@@ -250,7 +250,7 @@ type App struct {
 	services map[string]*serviceSet
 	// podHistory is each pod's metrics readings ("namespace/name") over the
 	// last podHistoryKeep, for the drawer's Metrics; metricsRange is the
-	// range it shows, an index into metricsRanges.
+	// range it shows, an index into metricsRangeSpans.
 	podHistory   map[string][]podSample
 	metricsRange int
 	// expanded is the open state of the drawer's disclosure rows (Labels,

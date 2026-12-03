@@ -31,7 +31,11 @@ func Heading(c *ui.Context, t *ui.Theme, text string) {
 	if text == "" {
 		return
 	}
-	ui.Text(c, text).FontSize(17).FontWeight(500).TextColor(t.Text).Padding(6, 0, 2, 0)
+	heading(c, t, text)
+}
+
+func heading(c *ui.Context, t *ui.Theme, text string) ui.Element {
+	return ui.Text(c, text).FontSize(17).FontWeight(500).TextColor(t.Text).Padding(6, 0, 2, 0)
 }
 
 // FactKeyWidth is the fixed key column of a fact list: the values line up

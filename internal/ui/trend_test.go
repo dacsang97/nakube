@@ -2,6 +2,8 @@ package ui
 
 import (
 	"math"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,6 +73,39 @@ func TestTrendDrawsAContinuousLine(t *testing.T) {
 	}
 	if line == 0 {
 		t.Fatal("nothing of the line halfway between two readings")
+	}
+}
+
+// Readings that have only just begun say so over the stretch of the window
+// they do not reach, beside the line rather than over it; covering a fifth
+// of the window, the plot is a plain chart.
+func TestTrendSaysWhileCollecting(t *testing.T) {
+	end := time.Date(2026, 12, 3, 13, 10, 0, 0, time.UTC)
+	start := end.Add(-5 * time.Minute)
+	samples := []Sample{{At: end.Add(-30 * time.Second), Value: 4, OK: true}, {At: end, Value: 9, OK: true}}
+	draw := func() *ui.Tester {
+		return ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Padding(10).Width(400).Children(func() {
+				Trend(c, c.Theme(), "CPU Usage", start, end, samples, 10, ui.Hex("#2f6fed"), CPUText)
+			})
+		}, 420, 220)
+	}
+	tt := draw()
+	const note = "Collecting metrics — 30\u00a0s of 5\u00a0min"
+	r, ok := tt.Find(note)
+	if !ok {
+		t.Fatalf("no %q in %v", note, tt.Texts())
+	}
+	plot, _ := tt.Find("CPU Usage chart")
+	if first := plot.X + plot.W*0.9; r.X+r.W > first {
+		t.Fatalf("note %+v reaches the line, which starts at x=%v", r, first)
+	}
+	if plot.H < 100 || plot.H > 120 {
+		t.Fatalf("plot is %v high, want 100–120", plot.H)
+	}
+	samples = append([]Sample{{At: end.Add(-time.Minute), Value: 2, OK: true}}, samples...)
+	if tt := draw(); slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "Collecting") }) {
+		t.Fatalf("a fifth of the window covered still collecting: %v", tt.Texts())
 	}
 }
 
