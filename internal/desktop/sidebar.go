@@ -1,5 +1,7 @@
 package desktop
 
+import "k8s.io/apimachinery/pkg/runtime/schema"
+
 // Item is one sidebar row. ID is stable; the GVR map in a later phase
 // covers only the generic kinds.
 type Item struct {
@@ -107,4 +109,49 @@ func SidebarIDs() []string {
 		}
 	}
 	return ids
+}
+
+// sections is Sections plus a "Custom Resources" section with one item per
+// established CRD of the open context. It is drawn every frame, so it only
+// reads the cache onContextOpened fills.
+func (a *App) sections() []Section {
+	out := Sections()
+	a.mu.Lock()
+	crds := a.crds
+	a.mu.Unlock()
+	var items []Item
+	for _, info := range crds {
+		if !info.Established || info.Version == "" || info.Plural == "" {
+			continue
+		}
+		items = append(items, Item{ID: crScreenID(info), Label: info.Kind + " · " + info.Group})
+	}
+	if len(items) > 0 {
+		out = append(out, Section{Title: "Custom Resources", Items: items})
+	}
+	return out
+}
+
+// sideMuted reports a sidebar item the user may not list. Only an explicit
+// denial mutes; an unchecked or failed check draws normally.
+func (a *App) sideMuted(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	gvr, ok := a.screenGVRLocked(id)
+	if !ok {
+		return false
+	}
+	allowed, checked := a.listAccess[gvr]
+	return checked && !allowed
+}
+
+// screenGVRLocked is the resource a sidebar screen lists, if it lists one.
+func (a *App) screenGVRLocked(id string) (schema.GroupVersionResource, bool) {
+	if kind := workloadKind(id); kind.Kind != "" {
+		return kind.GVR, true
+	}
+	if kind, ok := a.kindForScreenLocked(id); ok {
+		return kind.GVR, true
+	}
+	return schema.GroupVersionResource{}, false
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
 	corev1 "k8s.io/api/core/v1"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -62,45 +63,67 @@ func (a *App) bindPodEnvironment(key string) {
 	a.podEnvContext = a.current
 }
 
-func (a *App) drawPodEnvironment(c *ui.Context, t *ui.Theme, pod *corev1.Pod, target cluster.Identity, editable bool) {
-	if pod == nil {
-		return
+// envEdit is how a pod's containers change their environment: through
+// target, the pod's rollout owner, when editable. A live Pod's own
+// environment is immutable.
+type envEdit struct {
+	target   cluster.Identity
+	editable bool
+}
+
+// podEnvEdit finds pod's rollout owner and binds the editor's state to pod.
+func (a *App) podEnvEdit(pod *corev1.Pod) envEdit {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	target, editable := podEnvironmentTarget(pod, a.workloadObjects)
+	a.bindPodEnvironment(pod.Namespace + "/" + pod.Name)
+	return envEdit{target: target, editable: editable}
+}
+
+// envEditButton is the pencil after a container's Environment row. It
+// shows or hides the container's editor under its block; without a rollout
+// owner it is disabled and its tooltip says why.
+func (a *App) envEditButton(c *ui.Context, t *ui.Theme, container string, edit envEdit, open *bool) {
+	tip := "Edit environment"
+	if !edit.editable {
+		tip = "Live Pod environment is immutable · no supported rollout owner"
 	}
-	ui.Column(c).Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Text(c, "Environment").FontSize(14).FontWeight(650).Grow(1).MinWidth(140)
-			if !editable {
-				ui.Badge(c, "Read-only")
-			}
-		})
-		if editable {
-			ui.Text(c, fmt.Sprintf("Edits %s/%s · rolls Pods", target.Kind, target.Name)).
-				FontSize(12).TextColor(t.TextMuted).Wrap()
-		} else {
-			ui.Text(c, "Live Pod environment is immutable · no supported rollout owner").
-				FontSize(12).TextColor(t.TextMuted).Wrap()
-		}
+	b := panelHeaderButton(c, t, tip, lucide.Pencil, false).Label("Edit environment of " + container).Disabled(!edit.editable)
+	if *open {
+		b.Background(t.SurfacePressed)
+	}
+	if b.Clicked() {
+		*open = !*open
+	}
+}
+
+// drawEnvironmentEditor is one container's environment as an editor: its
+// variables with edit and remove, and add, saved to the rollout owner. A
+// change's completion writes the editor's state from its goroutine, so the
+// editor draws under a.mu; nothing it calls takes the lock.
+func (a *App) drawEnvironmentEditor(c *ui.Context, t *ui.Theme, container corev1.Container, init bool, target cluster.Identity, onClose func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ui.Column(c).Gap(8).MinWidth(0).Label("Environment editor of " + container.Name).Children(func() {
+		ui.Text(c, fmt.Sprintf("Edits %s/%s · rolls Pods", target.Kind, target.Name)).
+			FontSize(12).TextColor(t.TextMuted).Wrap()
 		if a.podEnvSwitching {
 			ui.Text(c, "Changing context…").FontSize(12).TextColor(t.TextMuted)
 		} else if a.podEnvBusy {
 			ui.Text(c, "Saving environment change…").FontSize(12).TextColor(t.TextMuted)
 		}
-		if a.podEnvErr != "" {
+		// A failed change shows in the editor whose form made it; a removal,
+		// which has no form, in every open editor.
+		if a.podEnvErr != "" && (a.podEnvContainer == "" || a.podEnvContainer == container.Name && a.podEnvInit == init) {
 			ui.Text(c, "Environment change failed: "+a.podEnvErr).FontSize(12).TextColor(t.Danger).Wrap()
 		}
-		if len(pod.Spec.InitContainers) == 0 && len(pod.Spec.Containers) == 0 {
-			ui.Text(c, "No containers expose environment settings.").FontSize(12).TextColor(t.TextMuted)
-		}
-		for i := range pod.Spec.InitContainers {
-			a.drawContainerEnvironment(c, t, pod.Spec.InitContainers[i], true, target, editable)
-		}
-		for i := range pod.Spec.Containers {
-			a.drawContainerEnvironment(c, t, pod.Spec.Containers[i], false, target, editable)
-		}
+		a.drawContainerEnvironment(c, t, container, init, target, onClose)
 	})
 }
 
-func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container corev1.Container, init bool, target cluster.Identity, editable bool) {
+// drawContainerEnvironment is the editor's card; onClose, its ×, closes the
+// editor.
+func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container corev1.Container, init bool, target cluster.Identity, onClose func()) {
 	kind := "App"
 	if init {
 		kind = "Init"
@@ -118,13 +141,19 @@ func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container cor
 				Grow(1).MinWidth(0)
 			ui.Badge(c, kind).Shrink(0)
 			ui.Badge(c, countLabel).Shrink(0)
-			if editable && !active {
-				add := panelHeaderButton(c, t, "Add environment variable to "+container.Name, "plus", false).
+			if !active {
+				add := panelHeaderButton(c, t, "Add environment variable to "+container.Name, lucide.Plus, false).
 					Disabled(a.podEnvBusy || a.podEnvSwitching)
 				if add.Clicked() {
 					a.podEnvContainer, a.podEnvInit = container.Name, init
 					a.podEnvName, a.podEnvValue, a.podEnvEditing, a.podEnvErr = "", "", "", ""
 				}
+			}
+			if panelHeaderButton(c, t, "Close environment editor of "+container.Name, lucide.X, false).Clicked() {
+				if active {
+					a.podEnvContainer, a.podEnvEditing, a.podEnvErr = "", "", ""
+				}
+				onClose()
 			}
 		})
 		ui.Column(c).Gap(0).Padding(0, 8, 8, 8).Children(func() {
@@ -141,20 +170,18 @@ func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container cor
 						ui.Text(c, podEnvValue(env)).FontSize(12).TextColor(t.TextMuted).SingleLine().
 							Tooltip(podEnvValue(env))
 					})
-					if editable && env.ValueFrom == nil {
-						edit := panelHeaderButton(c, t, "Edit "+env.Name+" in "+container.Name, "pencil", false).
+					if env.ValueFrom == nil {
+						edit := panelHeaderButton(c, t, "Edit "+env.Name+" in "+container.Name, lucide.Pencil, false).
 							Disabled(a.podEnvBusy || a.podEnvSwitching)
 						if edit.Clicked() {
 							a.podEnvContainer, a.podEnvInit, a.podEnvEditing = container.Name, init, env.Name
 							a.podEnvName, a.podEnvValue, a.podEnvErr = env.Name, env.Value, ""
 						}
 					}
-					if editable {
-						remove := panelHeaderButton(c, t, "Remove "+env.Name+" from "+container.Name, "trash-2", true).
-							Disabled(a.podEnvBusy || a.podEnvSwitching)
-						if remove.Clicked() {
-							a.changePodEnvironment(target, container.Name, init, env.Name, nil)
-						}
+					remove := panelHeaderButton(c, t, "Remove "+env.Name+" from "+container.Name, lucide.Trash, true).
+						Disabled(a.podEnvBusy || a.podEnvSwitching)
+					if remove.Clicked() {
+						a.changePodEnvironment(target, container.Name, init, env.Name, nil)
 					}
 				})
 			}
@@ -170,7 +197,7 @@ func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container cor
 					ui.Badge(c, "Source").Shrink(0)
 				})
 			}
-			if editable && active {
+			if active {
 				a.drawPodEnvironmentForm(c, t, target, container.Name, init)
 			}
 		})

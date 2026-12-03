@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"sort"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -51,22 +52,8 @@ func (a *App) drawNodes(c *ui.Context, t *ui.Theme) {
 	}
 	a.bindList(keys)
 	selection := nodes.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading)
-	if selection.Valid {
-		row := page.Rows[selection.Index]
-		resourceRow := listRow{Name: row.Name, Identity: row.Identity}
-		onEdit, onRemove := a.panelResourceActions(resourceRow)
-		a.offerDetailPanel(selection.Changed, true, shellDetailPanel{
-			title:    row.Detail.Title,
-			label:    "Node details panel",
-			copyText: row.Detail.Title,
-			onEdit:   onEdit,
-			onRemove: onRemove,
-			draw: func(c *ui.Context, t *ui.Theme) {
-				kit.DetailBody(c, t, row.Detail, nil)
-			},
-		})
-	} else {
-		a.offerDetailPanel(selection.Changed, false, shellDetailPanel{})
+	if selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(page.Rows[selection.Index].Identity)
 	}
 	a.finishInspect(keys)
 }
@@ -83,56 +70,29 @@ func (a *App) drawNamespaces(c *ui.Context, t *ui.Theme) {
 		keys[i] = row.Key
 	}
 	a.bindList(keys)
-	selection := namespaces.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading)
-	if selection.Valid {
-		row := page.Rows[selection.Index]
-		resourceRow := listRow{Name: row.Name, Identity: row.Identity}
-		onEdit, onRemove := a.panelResourceActions(resourceRow)
-		a.offerDetailPanel(selection.Changed, true, shellDetailPanel{
-			title:    row.Detail.Title,
-			label:    "Namespace details panel",
-			copyText: row.Detail.Title,
-			onEdit:   onEdit,
-			onRemove: onRemove,
-			draw: func(c *ui.Context, t *ui.Theme) {
-				kit.DetailBody(c, t, row.Detail, nil)
-			},
-		})
-	} else {
-		a.offerDetailPanel(selection.Changed, false, shellDetailPanel{})
+	selection := namespaces.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading, a.OpenCreate)
+	if selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(page.Rows[selection.Index].Identity)
 	}
 	a.finishInspect(keys)
 }
 
 func (a *App) drawEvents(c *ui.Context, t *ui.Theme) {
 	a.mu.Lock()
-	items := eventSlice(a.events)
+	items := a.filterEventsLocked(eventSlice(a.events))
 	loading := a.errText == "" && !a.kindReady("Event") && len(items) == 0
 	a.mu.Unlock()
 	a.prepareInspect("events")
-	page := events.Build(items, a.listQuery, a.listSort.Column, a.listSort.Descending, time.Now(), a.nsFilter)
+	page := events.Build(items, a.listQuery, a.listSort.Column, a.listSort.Descending, time.Now())
+	page.Empty = a.emptyListText("events")
 	keys := make([]string, len(page.Rows))
 	for i, row := range page.Rows {
 		keys[i] = row.Key
 	}
 	a.bindList(keys)
-	selection := events.Draw(c, t, page, &a.listQuery, &a.listState, loading, a.drawNamespaceSelector)
-	if selection.Valid {
-		row := page.Rows[selection.Index]
-		resourceRow := listRow{Namespace: row.Namespace, Name: row.Identity.Name, Identity: row.Identity}
-		onEdit, onRemove := a.panelResourceActions(resourceRow)
-		a.offerDetailPanel(selection.Changed, true, shellDetailPanel{
-			title:    row.Detail.Title,
-			label:    "Event details panel",
-			copyText: row.Detail.Title,
-			onEdit:   onEdit,
-			onRemove: onRemove,
-			draw: func(c *ui.Context, t *ui.Theme) {
-				kit.DetailBody(c, t, row.Detail, nil)
-			},
-		})
-	} else {
-		a.offerDetailPanel(selection.Changed, false, shellDetailPanel{})
+	selection := events.Draw(c, t, page, a.namespaceSelector(c, t), &a.listQuery, &a.listState, loading)
+	if selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(page.Rows[selection.Index].Identity)
 	}
 	a.finishInspect(keys)
 }
@@ -157,15 +117,6 @@ func (a *App) prepareInspect(id string) {
 
 func (a *App) bindList(keys []string) {
 	a.row = kit.Place(a.row, a.listKey, keys)
-	// A row chosen from a link elsewhere is scrolled to and its panel shown,
-	// once.
-	if a.listReveal && len(keys) > 0 {
-		a.listReveal = false
-		if a.row >= 0 {
-			a.listState.ScrollTo(a.row, ui.Center)
-			a.detailPanelOpen = true
-		}
-	}
 	a.listState.Selected = &a.row
 	a.listState.Sort = &a.listSort
 	a.listState.Columns = cloneLayout(a.listColumns)
@@ -238,5 +189,23 @@ func nodeSamples(usage cluster.Usage) map[string]nodes.Sample {
 	for _, item := range usage.Nodes {
 		out[item.Name] = nodes.Sample{CPUMilli: item.CPUMilli, MemoryBytes: item.MemoryBytes}
 	}
+	return out
+}
+
+// podsOnNode lists the watched pods scheduled on node, by namespace and name.
+func podsOnNode(pods map[string]*corev1.Pod, node string) []nodes.PodOnNode {
+	var out []nodes.PodOnNode
+	for _, pod := range pods {
+		if pod == nil || pod.Spec.NodeName != node {
+			continue
+		}
+		out = append(out, nodes.PodOnNode{Namespace: pod.Namespace, Name: pod.Name, Phase: string(pod.Status.Phase), Ready: readyCount(pod)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out
 }

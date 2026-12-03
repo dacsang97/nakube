@@ -13,24 +13,26 @@ const (
 	colAge
 )
 
-// Draw paints the namespace list. It does not load it.
-func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, state *ui.ListState, loading bool) kit.Selection {
-	empty := "None"
+// Draw paints the namespace list. It does not load it. onCreate, when
+// non-nil, shows "+ Create".
+func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, state *ui.ListState, loading bool, onCreate func()) kit.Selection {
+	empty := "No namespaces"
 	if page.Total > 0 && len(page.Rows) == 0 {
 		empty = "No matches"
 	}
 	return kit.DrawBoard(c, t, kit.Board{
-		Title:   "Namespaces",
-		Count:   kit.Count(len(page.Rows), page.Total),
-		Empty:   empty,
-		Loading: loading,
-		Query:   query,
-		Hint:    "Search namespaces",
-		Filters: Filters(),
-		Filter:  filter,
-		Columns: columns(),
-		Rows:    len(page.Rows),
-		State:   state,
+		Title:    "Namespaces",
+		Count:    kit.Count(len(page.Rows), page.Total),
+		Empty:    empty,
+		Loading:  loading,
+		Query:    query,
+		Hint:     "Search namespaces",
+		OnCreate: onCreate,
+		Filters:  Filters(),
+		Filter:   filter,
+		Columns:  columns(),
+		Rows:     len(page.Rows),
+		State:    state,
 		Cell: func(c *ui.Context, row, col int) {
 			cell(c, t, page.Rows[row], col, kit.Chosen(state, row, col))
 		},

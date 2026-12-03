@@ -49,13 +49,12 @@ type Dot struct {
 	Text  string
 }
 
-// Owner is the pod's controller. Screen and Key are where its link goes;
-// an empty Screen is text with no link.
+// Owner is the pod's controller. Linked is a built-in kind the drawer can
+// open; any other owner is text with no link.
 type Owner struct {
 	Kind   string
 	Name   string
-	Screen string
-	Key    string
+	Linked bool
 }
 
 // Row is one pod. CPU is cores and Mem bytes; Known false is N/A, never 0.
@@ -83,6 +82,9 @@ type Row struct {
 type Page struct {
 	Rows  []Row
 	Total int
+	// Empty is what the list says with no pods, as "No pods in default";
+	// "No pods" when blank.
+	Empty string
 }
 
 // Build lists pods. usage is keyed "namespace/name"; a pod absent from it
@@ -302,14 +304,15 @@ func restarts(pod *corev1.Pod) int32 {
 	return n
 }
 
-// workloadIDs are the Workloads screen's kind ids, the first part of its keys.
-var workloadIDs = map[string]string{
-	"ReplicaSet":  "replicasets",
-	"Deployment":  "deployments",
-	"StatefulSet": "statefulsets",
-	"DaemonSet":   "daemonsets",
-	"Job":         "jobs",
-	"CronJob":     "cronjobs",
+// linkedKinds are the owner kinds the drawer opens.
+var linkedKinds = map[string]bool{
+	"ReplicaSet":  true,
+	"Deployment":  true,
+	"StatefulSet": true,
+	"DaemonSet":   true,
+	"Job":         true,
+	"CronJob":     true,
+	"Node":        true,
 }
 
 // owner is the controller reference, else the first owner. A kind with no
@@ -326,14 +329,7 @@ func owner(pod *corev1.Pod) Owner {
 			break
 		}
 	}
-	o := Owner{Kind: ref.Kind, Name: ref.Name}
-	if id, ok := workloadIDs[ref.Kind]; ok && builtIn(ref.APIVersion) {
-		o.Screen, o.Key = "workloads", id+"/"+pod.Namespace+"/"+ref.Name
-	}
-	if ref.Kind == "Node" && builtIn(ref.APIVersion) {
-		o.Screen, o.Key = "nodes", ref.Name
-	}
-	return o
+	return Owner{Kind: ref.Kind, Name: ref.Name, Linked: linkedKinds[ref.Kind] && builtIn(ref.APIVersion)}
 }
 
 // builtIn is true for the core, apps and batch groups, so a custom
@@ -381,22 +377,4 @@ func sortRows(rows []Row, column string, desc bool) {
 		}
 		return a.Name < b.Name
 	})
-}
-
-// CPU is cores with three decimals.
-func CPU(cores float64) string {
-	return strconv.FormatFloat(cores, 'f', 3, 64)
-}
-
-// Memory is a binary size with one decimal: 81.1MiB, 1.5GiB.
-func Memory(bytes float64) string {
-	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
-	i := 0
-	for bytes >= 1024 && i < len(units)-1 {
-		bytes /= 1024
-		i++
-	}
-	text := strconv.FormatFloat(bytes, 'f', 1, 64)
-	text = strings.TrimSuffix(text, ".0")
-	return text + units[i]
 }

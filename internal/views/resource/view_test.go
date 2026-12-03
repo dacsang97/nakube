@@ -1,10 +1,13 @@
 package resource
 
 import (
+	"math"
 	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
 func TestLoadingDrawsSkeleton(t *testing.T) {
@@ -38,14 +41,184 @@ func TestHeaderActionsAreSeparatedFromBodyActions(t *testing.T) {
 	if edit != "yaml" || remove != "delete" {
 		t.Fatalf("pod header actions = %q, %q", edit, remove)
 	}
-	if got := BodyActions("Pod"); len(got) != 0 {
-		t.Fatalf("generic Pod body actions must defer container runtime actions to the Pod drawer: %v", got)
+	if got := BodyActions("Pod"); !slices.Equal(got, []string{"logs", "exec", "forward", "evict"}) {
+		t.Fatalf("pod body actions = %v", got)
 	}
 	edit, remove = HeaderActions("Release")
 	if edit != "" || remove != "uninstall" {
 		t.Fatalf("release header actions = %q, %q", edit, remove)
 	}
-	if got := BodyActions("Release"); !slices.Equal(got, []string{"rollback"}) {
+	if got := BodyActions("Release"); !slices.Equal(got, []string{"upgrade"}) {
 		t.Fatalf("release body actions = %v", got)
+	}
+}
+
+func TestFilterMatchesAnyCellCaseInsensitively(t *testing.T) {
+	rows := []Row{
+		{Name: "web-1", Cells: []string{"default", "web-1", "Running"}},
+		{Name: "db-0", Cells: []string{"data", "db-0", "Pending"}},
+		{Name: "job", Cells: []string{"default", "job", "Succeeded"}},
+	}
+	cases := []struct {
+		query string
+		want  []int
+	}{
+		{"", []int{0, 1, 2}},
+		{"   ", []int{0, 1, 2}},
+		{"WEB", []int{0}},
+		{"pending", []int{1}},
+		{"default", []int{0, 2}},
+		{"zzz", []int{}},
+	}
+	for _, tc := range cases {
+		if got := Filter(rows, tc.query); !slices.Equal(got, tc.want) {
+			t.Errorf("Filter(%q) = %v, want %v", tc.query, got, tc.want)
+		}
+	}
+}
+
+func filterList(query string, refresh func()) List {
+	return List{
+		Title:     "Pods",
+		Columns:   []string{"Name", "Phase"},
+		Selected:  new(int),
+		Query:     &query,
+		OnRefresh: refresh,
+		Rows: []Row{
+			{Name: "web-1", Cells: []string{"web-1", "Running"}},
+			{Name: "db-0", Cells: []string{"db-0", "Pending"}},
+		},
+	}
+}
+
+func TestQueryFiltersRenderedRows(t *testing.T) {
+	list := filterList("DB", nil)
+	var sel kit.Selection
+	tt := ui.NewTester(func(c *ui.Context) { sel = Draw(c, c.Theme(), list) }, 800, 600)
+	if !tt.HasText("db-0") || tt.HasText("web-1") {
+		t.Fatalf("filter not applied %v", tt.Texts())
+	}
+	if !sel.Valid || sel.Index != 1 {
+		t.Fatalf("selection should map to the original row: %+v", sel)
+	}
+	if tt.HasText("Refresh") {
+		t.Fatal("refresh button drawn without OnRefresh")
+	}
+}
+
+func TestQueryWithoutMatchesSaysSo(t *testing.T) {
+	list := filterList("nothing", nil)
+	tt := ui.NewTester(func(c *ui.Context) { Draw(c, c.Theme(), list) }, 800, 600)
+	if !tt.HasText("No matches") || tt.HasText("web-1") {
+		t.Fatalf("got %v", tt.Texts())
+	}
+}
+
+func TestRefreshButtonCallsBack(t *testing.T) {
+	n := 0
+	list := filterList("", func() { n++ })
+	tt := ui.NewTester(func(c *ui.Context) { Draw(c, c.Theme(), list) }, 800, 600)
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("OnRefresh called %d times", n)
+	}
+}
+
+var podColumns = []string{"Namespace", "Name", "Status", "Ready", "Restarts", "CPU", "Memory", "Age"}
+
+func drawPods(width int) *ui.Tester {
+	sel := 0
+	rows := []Row{{Name: "web-1", Cells: []string{"default", "web-1", "Running", "1/1", "0", "3m", "40Mi", "5d"}}}
+	return ui.NewTester(func(c *ui.Context) {
+		Draw(c, c.Theme(), List{Title: "Pods", Columns: podColumns, Rows: rows, Selected: &sel})
+	}, width, 400)
+}
+
+func TestNarrowTableScrollsSidewaysToLastColumn(t *testing.T) {
+	// The columns fit their values, so only a pane narrower than their
+	// least widths scrolls.
+	const width = 380
+	tt := drawPods(width)
+	first, ok := tt.Find("Namespace")
+	if !ok || first.X >= 16 {
+		t.Fatalf("first column header at %v ok=%v, want at the left edge", first, ok)
+	}
+	if age, ok := tt.Find("Age"); ok && age.W > 0 && age.X < width {
+		t.Fatalf("last column visible before scrolling: %v", age)
+	}
+	tt.Scroll(200, 100, 2000, 0)
+	age, ok := tt.Find("Age")
+	if !ok || age.W == 0 || age.X+age.W > width {
+		t.Fatalf("last column not visible after scrolling right: %v ok=%v", age, ok)
+	}
+	if ns, _ := tt.Find("Namespace"); ns.W > 0 && ns.X+ns.W > 0 {
+		t.Fatalf("first column did not scroll away: %v", ns)
+	}
+	// Age is right-aligned, header and value alike.
+	if cell, ok := tt.Find("5d"); !ok || math.Abs(float64(cell.X+cell.W-age.X-age.W)) > 0.5 {
+		t.Fatalf("rows lost sync with header: header %v cell %v", age, cell)
+	}
+}
+
+func TestPodsColumnsFitAt1100WithoutScrolling(t *testing.T) {
+	tt := drawPods(1100)
+	for _, title := range podColumns {
+		r, ok := tt.Find(title)
+		if !ok || r.W == 0 || r.X+r.W > 1100 {
+			t.Fatalf("column %s clipped: %v ok=%v", title, r, ok)
+		}
+	}
+	tt.Scroll(300, 100, 2000, 0)
+	if ns, _ := tt.Find("Namespace"); ns.X >= 16 || ns.W == 0 {
+		t.Fatalf("table scrolled although it fits: %v", ns)
+	}
+}
+
+func TestEveryActionHasALucideIcon(t *testing.T) {
+	for action := range actionIcons {
+		icon := kit.Icon(ActionIcon(action))
+		if icon == nil {
+			t.Fatalf("action %q has no Lucide icon %q", action, ActionIcon(action))
+		}
+		if w, h := icon.Size(); w != 24 || h != 24 {
+			t.Fatalf("action %q icon is %v×%v, want Lucide's 24×24", action, w, h)
+		}
+	}
+}
+
+// A Services list wraps a list of IPs or ports only between its items:
+// no IP or port is broken across lines, "<none>" reads as a dash, and
+// kubectl's "44h" reads as the app's "1d".
+func TestServicesTableBreaksOnlyBetweenItems(t *testing.T) {
+	cols := []string{"Namespace", "Name", "Type", "Cluster-IP", "External-IP", "Port(s)", "Age"}
+	rows := []Row{{Name: "kube-dns", Cells: []string{"kube-system", "kube-dns", "ClusterIP", "10.96.0.10,192.168.194.208", "<none>", "53/UDP,53/TCP,9153/TCP", "44h"}}}
+	sel := 0
+	tt := ui.NewTester(func(c *ui.Context) {
+		Draw(c, c.Theme(), List{Title: "Services", Columns: cols, Rows: rows, Selected: &sel})
+	}, 640, 400)
+	line, ok := tt.Find("kube-dns")
+	if !ok {
+		t.Fatalf("no kube-dns in %v", tt.Texts())
+	}
+	for _, token := range []string{"10.96.0.10,", "192.168.194.208", "53/UDP,", "53/TCP,", "9153/TCP"} {
+		r, ok := tt.Find(token)
+		if !ok {
+			t.Fatalf("no whole %q in %v", token, tt.Texts())
+		}
+		if r.H > line.H+1 {
+			t.Fatalf("%q is %vpx tall, more than a line (%v): broken inside", token, r.H, line.H)
+		}
+	}
+	if !tt.HasText("—") || tt.HasText("<none>") {
+		t.Fatalf("<none> not shown as a dash: %v", tt.Texts())
+	}
+	if !slices.Contains(tt.Texts(), "1d") || tt.HasText("44h") {
+		t.Fatalf("age not in the app's format: %v", tt.Texts())
+	}
+	head, _ := tt.Find("Age")
+	if c, ok := tt.Find("1d"); !ok || math.Abs(float64(c.X+c.W-head.X-head.W)) > 0.5 {
+		t.Fatalf("age %v not right-aligned under its header %v", c, head)
 	}
 }

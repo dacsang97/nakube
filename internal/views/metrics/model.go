@@ -123,31 +123,17 @@ func anyOK(points []cluster.PromPoint) bool {
 	return false
 }
 
-// Format is the value format of a tab's axis and tooltip.
+// Format is the value format of a tab's axis and tooltip. CPU is cores
+// with the unit spelled out (kit.CPUText).
 func Format(tab string) func(float64) string {
 	switch tab {
 	case cluster.MetricCPU:
-		return CPU
+		return kit.CPUText
 	case cluster.MetricNetwork:
 		return func(v float64) string { return Bytes(v) + "/s" }
 	default:
 		return Bytes
 	}
-}
-
-// CPU is cores as Kubernetes writes them: millicores under one core.
-func CPU(cores float64) string {
-	if cores <= 0 {
-		return "0"
-	}
-	if cores < 1 {
-		m := cores * 1000
-		if m < 10 {
-			return trim(m, 1) + "m"
-		}
-		return strconv.Itoa(int(math.Round(m))) + "m"
-	}
-	return trim(cores, 2)
 }
 
 // Bytes is a binary size: Ki, Mi, Gi, Ti.

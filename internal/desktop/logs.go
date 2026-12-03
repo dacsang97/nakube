@@ -3,14 +3,19 @@ package desktop
 import (
 	"hash/fnv"
 	"regexp"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// LogLine is one owned log line tagged with its pod.
+// LogLine is one owned log line tagged with its pod, and with its
+// container in a fan-out. Time is the server's timestamp when the stream
+// asked for timestamps (zero otherwise); Text is the line without it.
 type LogLine struct {
-	Pod  string
-	Text string
+	Pod       string
+	Container string
+	Time      time.Time
+	Text      string
 }
 
 var podPalette = []ui.Color{

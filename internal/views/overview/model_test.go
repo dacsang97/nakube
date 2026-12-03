@@ -33,7 +33,7 @@ func TestFromCountsPhasesAndKeepsPhoneText(t *testing.T) {
 	if s.NodesText() != "1/2" || s.PodsText() != "1/4" || s.WarningsText() != "2" {
 		t.Fatalf("nodes %s pods %s warnings %s", s.NodesText(), s.PodsText(), s.WarningsText())
 	}
-	if s.CPU != "500m" || s.Memory != "256.0 Mi" || !s.MetricsOK {
+	if s.CPU != "500 mCPU" || s.Memory != "256.0 Mi" || !s.MetricsOK {
 		t.Fatalf("phone text %+v", s)
 	}
 	if len(s.NotReady) != 1 || s.NotReady[0] != "b" {
@@ -179,5 +179,15 @@ func warning(ns, kind, name, reason, message string, when time.Time) *corev1.Eve
 		Type:           corev1.EventTypeWarning,
 		LastTimestamp:  metav1.NewTime(when),
 		InvolvedObject: corev1.ObjectReference{Kind: kind, Name: name, Namespace: ns},
+	}
+}
+
+func TestFromListsCordonedNodes(t *testing.T) {
+	held := node("held", true, false, "1000m", "1Gi", "8")
+	held.Spec.Unschedulable = true
+	nodes := map[string]*corev1.Node{"held": held, "ok": node("ok", true, false, "1000m", "1Gi", "8")}
+	s := From(nodes, nil, nil, cluster.Usage{}, nil, time.Now())
+	if len(s.Cordoned) != 1 || s.Cordoned[0] != "held" || s.NodesReady != 2 {
+		t.Fatalf("cordoned %v, ready %d", s.Cordoned, s.NodesReady)
 	}
 }

@@ -123,14 +123,15 @@ func TestRowFields(t *testing.T) {
 	if row.Key != "shop/web" || row.Restarts != 3 || row.QoS != "Burstable" || row.Node != "node-a" {
 		t.Fatalf("row %+v", row)
 	}
-	if row.Owner != (Owner{Kind: "ReplicaSet", Name: "web-7d9", Screen: "workloads", Key: "replicasets/shop/web-7d9"}) {
+	if row.Owner != (Owner{Kind: "ReplicaSet", Name: "web-7d9", Linked: true}) {
 		t.Fatalf("owner %+v", row.Owner)
 	}
 	if len(row.Dots) != 2 || row.Dots[0].State != DotReady || row.Dots[1].State != DotFailed {
 		t.Fatalf("dots %+v", row.Dots)
 	}
-	if !row.Known || CPU(row.CPU) != "0.302" || Memory(row.Mem) != "85MiB" {
-		t.Fatalf("usage %v %v", CPU(row.CPU), Memory(row.Mem))
+	// The table shows usage in the app's units (kit.CPUText, kit.ByteText).
+	if !row.Known || kit.CPUText(row.CPU) != "302 mCPU" || kit.ByteText(int64(row.Mem)) != "85.0 Mi" {
+		t.Fatalf("usage %v %v", kit.CPUText(row.CPU), kit.ByteText(int64(row.Mem)))
 	}
 }
 
@@ -149,17 +150,16 @@ func TestRestartsSkipInitSteps(t *testing.T) {
 func TestOwnerLinks(t *testing.T) {
 	cases := []struct {
 		ref    metav1.OwnerReference
-		screen string
-		key    string
+		linked bool
 	}{
-		{metav1.OwnerReference{APIVersion: "batch/v1", Kind: "Job", Name: "j"}, "workloads", "jobs/shop/j"},
-		{metav1.OwnerReference{APIVersion: "v1", Kind: "Node", Name: "node-a"}, "nodes", "node-a"},
-		{metav1.OwnerReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Rollout", Name: "r"}, "", ""},
-		{metav1.OwnerReference{APIVersion: "example.com/v1", Kind: "ReplicaSet", Name: "r"}, "", ""},
+		{metav1.OwnerReference{APIVersion: "batch/v1", Kind: "Job", Name: "j"}, true},
+		{metav1.OwnerReference{APIVersion: "v1", Kind: "Node", Name: "node-a"}, true},
+		{metav1.OwnerReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Rollout", Name: "r"}, false},
+		{metav1.OwnerReference{APIVersion: "example.com/v1", Kind: "ReplicaSet", Name: "r"}, false},
 	}
 	for _, c := range cases {
 		o := owner(pod("a", func(p *corev1.Pod) { p.OwnerReferences = []metav1.OwnerReference{c.ref} }))
-		if o.Screen != c.screen || o.Key != c.key || o.Kind != c.ref.Kind {
+		if o.Linked != c.linked || o.Name != c.ref.Name || o.Kind != c.ref.Kind {
 			t.Errorf("%s: got %+v", c.ref.Kind, o)
 		}
 	}
@@ -204,14 +204,5 @@ func TestBuildSearchAndSort(t *testing.T) {
 	}
 	if page := Build(items, nil, "", ColName, true); page.Rows[0].Name != "c" {
 		t.Errorf("name desc: %s", page.Rows[0].Name)
-	}
-}
-
-func TestFormats(t *testing.T) {
-	if CPU(0) != "0.000" || CPU(1.5) != "1.500" {
-		t.Fatal("cpu")
-	}
-	if Memory(1.5*1024*1024*1024) != "1.5GiB" || Memory(512) != "512B" || Memory(81.1*1024*1024) != "81.1MiB" {
-		t.Fatalf("memory %s %s %s", Memory(1.5*1024*1024*1024), Memory(512), Memory(81.1*1024*1024))
 	}
 }

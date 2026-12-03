@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
 const (
@@ -78,9 +79,11 @@ type Snapshot struct {
 	Memory      string
 	MetricsOK   bool
 	NotReady    []string
-	Nodes       []nodeFact
-	Pods        []podFact
-	Events      []Event
+	// Cordoned names the nodes with spec.unschedulable, sorted.
+	Cordoned []string
+	Nodes    []nodeFact
+	Pods     []podFact
+	Events   []Event
 }
 
 // Event is one warning, newest first when listed.
@@ -145,6 +148,9 @@ func From(nodes map[string]*corev1.Node, pods map[string]*corev1.Pod, events map
 			PodCap:   n.Status.Capacity.Pods().Value(),
 		}
 		s.Nodes = append(s.Nodes, fact)
+		if n.Spec.Unschedulable {
+			s.Cordoned = append(s.Cordoned, n.Name)
+		}
 		if fact.Ready {
 			s.NodesReady++
 			continue
@@ -152,6 +158,7 @@ func From(nodes map[string]*corev1.Node, pods map[string]*corev1.Pod, events map
 		notReady = append(notReady, n.Name)
 	}
 	sort.Strings(notReady)
+	sort.Strings(s.Cordoned)
 	s.NotReady = notReady
 	sort.Slice(s.Nodes, func(i, j int) bool { return s.Nodes[i].Name < s.Nodes[j].Name })
 	for _, p := range pods {
@@ -445,7 +452,7 @@ func metricsText(err error, available bool, value string) string {
 }
 
 func formatMilli(milli int64) string {
-	return fmt.Sprintf("%dm", milli)
+	return kit.MilliText(milli)
 }
 
 func formatBytes(n int64) string {

@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/dacsang97/nakube/internal/cluster"
 )
 
 const Port = 47623
@@ -344,11 +342,6 @@ func IsSidecar(name string) bool {
 
 // RestartRefused is returned for a bare pod. The phone should use delete.
 var RestartRefused = &StatusError{Status: http.StatusConflict, Msg: "pod has no controller; use delete"}
-
-// Owned reports whether a pod has a controller owner. Restart deletes only those.
-func Owned(owners []cluster.Identity) bool {
-	return len(owners) > 0
-}
 
 // ListenTailscale runs tailscale ip -4 and binds that address. A missing
 // CLI or a down tailnet returns an error and does not listen.

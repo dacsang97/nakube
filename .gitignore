@@ -14,7 +14,11 @@ DerivedData/
 .DS_Store
 /dist/
 /docs/
+
+# local planning notes and test harness
 plans/
+scripts/orbstack-test.sh
+
 # Editor settings
 .vscode/*
 !.vscode/settings.json

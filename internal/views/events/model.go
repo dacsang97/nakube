@@ -28,6 +28,9 @@ const (
 type Page struct {
 	Rows  []Row
 	Total int
+	// Empty is what the list says with no events, as "No events in
+	// default"; "No events" when blank.
+	Empty string
 }
 
 // Row is one event. Message is the full text; the table clips it.
@@ -53,7 +56,7 @@ type Row struct {
 // Build lists events. column empty sorts by last seen, newest first, because
 // an event name is not a useful order. A missing last time uses the series
 // time, then the event time, then the first time.
-func Build(items []*corev1.Event, query, column string, desc bool, now time.Time, namespace string) Page {
+func Build(items []*corev1.Event, query, column string, desc bool, now time.Time) Page {
 	if column == "" {
 		column = ColAge
 		desc = true
@@ -61,7 +64,7 @@ func Build(items []*corev1.Event, query, column string, desc bool, now time.Time
 	rows := make([]Row, 0, len(items))
 	total := 0
 	for _, item := range items {
-		if item == nil || namespace != "" && item.Namespace != namespace {
+		if item == nil {
 			continue
 		}
 		total++

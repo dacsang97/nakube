@@ -19,8 +19,26 @@ type NodeUsage struct {
 	MemoryBytes int64
 }
 
+// PodUsage is one pod's metrics-server sample. A pod the API omitted is
+// absent, not a zero filled in for it. Containers is sorted by name.
+type PodUsage struct {
+	Namespace   string
+	Name        string
+	CPUMilli    int64
+	MemoryBytes int64
+	Containers  []ContainerUsage
+}
+
+// ContainerUsage is one container's share of a PodUsage sample.
+type ContainerUsage struct {
+	Name        string
+	CPUMilli    int64
+	MemoryBytes int64
+}
+
 // Usage is cluster CPU and memory from metrics-server. Available is false
 // when the API is missing. Callers must not invent a number in that case.
+// Pod samples are read apart, by PodUsages.
 type Usage struct {
 	Available   bool
 	CPUMilli    int64
@@ -60,10 +78,22 @@ func (s *Session) Usage(ctx context.Context) (Usage, error) {
 	return Usage{Available: true, CPUMilli: cpu, MemoryBytes: mem, Nodes: nodes}, nil
 }
 
-// PodUsage is one pod's metrics-server sample, its containers summed.
-type PodUsage struct {
-	CPUMilli    int64
-	MemoryBytes int64
+// podUsageFrom sums one pod's containers. Containers are sorted by name. A
+// container the API omitted is absent, not a zero.
+func podUsageFrom(item *metricsv1beta1.PodMetrics) PodUsage {
+	out := PodUsage{Namespace: item.Namespace, Name: item.Name}
+	if len(item.Containers) > 0 {
+		out.Containers = make([]ContainerUsage, 0, len(item.Containers))
+	}
+	for _, container := range item.Containers {
+		cpu := container.Usage.Cpu().MilliValue()
+		mem := container.Usage.Memory().Value()
+		out.CPUMilli += cpu
+		out.MemoryBytes += mem
+		out.Containers = append(out.Containers, ContainerUsage{Name: container.Name, CPUMilli: cpu, MemoryBytes: mem})
+	}
+	sort.Slice(out.Containers, func(i, j int) bool { return out.Containers[i].Name < out.Containers[j].Name })
+	return out
 }
 
 // PodUsages reports pod metrics in every namespace, keyed "namespace/name".
@@ -120,12 +150,7 @@ func podUsages(list *metricsv1beta1.PodMetricsList) map[string]PodUsage {
 	out := make(map[string]PodUsage, len(list.Items))
 	for i := range list.Items {
 		item := &list.Items[i]
-		var u PodUsage
-		for _, c := range item.Containers {
-			u.CPUMilli += c.Usage.Cpu().MilliValue()
-			u.MemoryBytes += c.Usage.Memory().Value()
-		}
-		out[item.Namespace+"/"+item.Name] = u
+		out[item.Namespace+"/"+item.Name] = podUsageFrom(item)
 	}
 	return out
 }
@@ -146,11 +171,6 @@ func NodeReady(n *corev1.Node) bool {
 		}
 	}
 	return false
-}
-
-// PodRunning is true when the pod phase is Running.
-func PodRunning(p *corev1.Pod) bool {
-	return p != nil && p.Status.Phase == corev1.PodRunning
 }
 
 // EventWarning is true for Warning events.

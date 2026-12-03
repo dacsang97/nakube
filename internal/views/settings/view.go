@@ -3,6 +3,8 @@ package settings
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/dacsang97/nakube/internal/views/helm"
 )
 
 // CatalogItem is the public, credential-free part of one kubeconfig context.
@@ -161,12 +163,12 @@ func DrawTheme(c *ui.Context, t *ui.Theme, index *int, current mygo.ThemeSource)
 
 // DrawMobile shows the Tailscale endpoint that NaKube Mobile can scan.
 func DrawMobile(c *ui.Context, t *ui.Theme, qr *ui.Bitmap, address, errText string) {
-	page(c, t, "Na Kube Mobile", "Connect a phone on the same Tailscale network.", func() {
+	page(c, t, "NaKube Mobile", "Connect a phone on the same Tailscale network.", func() {
 		card(c, t, func() {
 			ui.Row(c).AlignItems(ui.Start).Gap(24).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(10).Children(func() {
 					ui.Text(c, "Pair this computer").FontSize(16).Bold()
-					ui.Text(c, "Open Na Kube Mobile, tap Scan QR Code, and scan the code shown here. Both devices must be signed in to the same tailnet.").TextColor(t.TextMuted).Wrap()
+					ui.Text(c, "Open NaKube Mobile, tap Scan QR Code, and scan the code shown here. Both devices must be signed in to the same tailnet.").TextColor(t.TextMuted).Wrap()
 					if errText != "" {
 						ui.Text(c, errText).TextColor(t.Danger).Wrap()
 						return
@@ -185,10 +187,20 @@ func DrawMobile(c *ui.Context, t *ui.Theme, qr *ui.Bitmap, address, errText stri
 						ui.Box(c).Size(196, 196).Padding(10).Radius(12).Background(ui.RGB(255, 255, 255)).Children(func() {
 							ui.Image(c, qr).Size(176, 176)
 						})
-						ui.Text(c, "Scan with Na Kube Mobile").FontSize(12).TextColor(t.TextMuted)
+						ui.Text(c, "Scan with NaKube Mobile").FontSize(12).TextColor(t.TextMuted)
 					}
 				})
 			})
+		})
+	})
+}
+
+// DrawHelmRepos is Helm's chart repositories. Its callbacks run on the UI
+// thread and must not block.
+func DrawHelmRepos(c *ui.Context, t *ui.Theme, repos helm.Repos) {
+	page(c, t, "Helm Repositories", "Chart repositories from Helm's own configuration, shared with the helm CLI.", func() {
+		card(c, t, func() {
+			helm.DrawRepos(c, t, repos)
 		})
 	})
 }
