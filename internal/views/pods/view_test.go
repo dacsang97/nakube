@@ -16,7 +16,11 @@ func drawn(t *testing.T, page Page, onOpen func(kind, namespace, name string)) (
 	row := -1
 	state := &ui.ListState{Selected: &row}
 	tt := ui.NewTester(func(c *ui.Context) {
-		Draw(c, c.Theme(), page, nil, &query, state, false, t0, onOpen, nil)
+		var open func(int, string, string, string)
+		if onOpen != nil {
+			open = func(_ int, kind, namespace, name string) { onOpen(kind, namespace, name) }
+		}
+		Draw(c, c.Theme(), page, nil, &query, state, false, t0, open, nil)
 	}, 1600, 500)
 	return tt, &row
 }

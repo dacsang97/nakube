@@ -173,11 +173,6 @@ func NodeReady(n *corev1.Node) bool {
 	return false
 }
 
-// PodRunning is true when the pod phase is Running.
-func PodRunning(p *corev1.Pod) bool {
-	return p != nil && p.Status.Phase == corev1.PodRunning
-}
-
 // EventWarning is true for Warning events.
 func EventWarning(e *corev1.Event) bool {
 	return e != nil && e.Type == corev1.EventTypeWarning

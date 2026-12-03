@@ -35,16 +35,17 @@ func (a *App) drawPodContainers(c *ui.Context, t *ui.Theme, namespace, name stri
 	a.mu.Unlock()
 	d := a.panelDensity(c)
 	id := cluster.Identity{Kind: "Pod", Namespace: namespace, Name: name}
+	edit := a.podEnvEdit(pod)
 	kit.Heading(c, t, "Containers")
 	for i := range pod.Spec.Containers {
 		ctr := pod.Spec.Containers[i]
-		a.drawContainerBlock(c, t, d, id, ctr, containerStatus(pod.Status.ContainerStatuses, ctr.Name), usage)
+		a.drawContainerBlock(c, t, d, id, ctr, containerStatus(pod.Status.ContainerStatuses, ctr.Name), usage, false, edit)
 	}
 	if len(pod.Spec.InitContainers) > 0 {
 		kit.Heading(c, t, "Init Containers")
 		for i := range pod.Spec.InitContainers {
 			ctr := pod.Spec.InitContainers[i]
-			a.drawContainerBlock(c, t, d, id, ctr, containerStatus(pod.Status.InitContainerStatuses, ctr.Name), nil)
+			a.drawContainerBlock(c, t, d, id, ctr, containerStatus(pod.Status.InitContainerStatuses, ctr.Name), nil, true, edit)
 		}
 	}
 }
@@ -52,9 +53,10 @@ func (a *App) drawPodContainers(c *ui.Context, t *ui.Theme, namespace, name stri
 // drawContainerBlock is one container: a status dot and its name, which
 // wraps and is never cut, with Logs and Shell; its usage; then its
 // properties: Status, Image, Ports with Forward…, Environment and Mounts as
-// disclosures, Requests and Limits. The pod's Environment section edits the
-// variables through the pod's rollout owner.
-func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod cluster.Identity, spec corev1.Container, status *corev1.ContainerStatus, usage map[string]cluster.PodUsage) {
+// disclosures, Requests and Limits. Environment's pencil opens the
+// container's editor under the block (edit), which changes the variables
+// through the pod's rollout owner; init marks an init container.
+func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod cluster.Identity, spec corev1.Container, status *corev1.ContainerStatus, usage map[string]cluster.PodUsage, init bool, edit envEdit) {
 	ready := status != nil && status.Ready
 	state, tone := containerState(status)
 	ui.Column(c).Gap(4).MinWidth(0).Label("Container " + spec.Name).Children(func() {
@@ -85,16 +87,29 @@ func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod 
 			statusText += ", " + strconv.Itoa(int(status.RestartCount)) + " restarts"
 		}
 		ctrID := cluster.Identity{Kind: "Container", Namespace: pod.Namespace, Name: pod.Name + "/" + spec.Name}
+		env := a.countProp(ctrID, "Environment", "Environmental Variables", envLines(spec.Env, spec.EnvFrom))
+		editing := a.expander(ctrID, "Edit environment")
+		env.After = func(c *ui.Context, t *ui.Theme) {
+			was := *editing
+			a.envEditButton(c, t, spec.Name, edit, editing)
+			// The editor lists the variables itself, so they show once.
+			if *editing && !was && env.Open != nil {
+				*env.Open = false
+			}
+		}
 		rows := []kit.Prop{
 			{Key: "Status", Value: statusText, Tone: tone},
 			{Key: "Image", Codes: []string{spec.Image}},
 			a.portsProp(pod, spec),
-			a.countProp(ctrID, "Environment", "Environmental Variables", envLines(spec.Env, spec.EnvFrom)),
+			env,
 			mountsProp(spec.VolumeMounts),
 			{Key: "Requests", Value: resourceText(spec.Resources.Requests)},
 			{Key: "Limits", Value: resourceText(spec.Resources.Limits)},
 		}
 		kit.Props(c, t, rows, d)
+		if *editing && edit.editable {
+			a.drawEnvironmentEditor(c, t, spec, init, edit.target)
+		}
 	})
 }
 

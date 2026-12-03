@@ -121,16 +121,31 @@ func TestPodDrawerShowsEnvironmentAndDirectAdd(t *testing.T) {
 	}
 	a.forwardLocal, a.forwardRemote = "8080", "80"
 	tt := podDrawer(a, 1600, 3000)
+	for _, want := range []string{"Metrics", "Port Forwards", "Ports", "Start", "4 Environmental Variables", "1 Environmental Variables"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q in %v", want, tt.Texts())
+		}
+	}
+	// The variables show once: the disclosures, until an editor is opened.
+	for _, absent := range []string{"PLAIN", "Edits Deployment/web · rolls Pods", "Add environment variable to app"} {
+		if tt.HasText(absent) {
+			t.Fatalf("environment shown before Edit: %q in %v", absent, tt.Texts())
+		}
+	}
+	if err := tt.Click("Edit environment of app"); err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
-		"Metrics", "Port Forwards", "Environment", "Ports",
-		"App", "Init", "4 sources", "Start",
-		"PLAIN", "visible", "fieldRef(v1:metadata.name)",
+		"App", "4 sources", "PLAIN", "visible", "fieldRef(v1:metadata.name)",
 		"secretKeyRef(credentials/token)", "envFrom configMap(settings, prefix=CFG_)",
 		"Edits Deployment/web · rolls Pods",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("missing %q in %v", want, tt.Texts())
+			t.Fatalf("editor missing %q in %v", want, tt.Texts())
 		}
+	}
+	if n := countText(tt, "PLAIN"); n != 1 {
+		t.Fatalf("PLAIN rendered %d times: %v", n, tt.Texts())
 	}
 	if a.forwardLocal != "8080" || a.forwardRemote != "80" {
 		t.Fatalf("port values changed local=%q remote=%q", a.forwardLocal, a.forwardRemote)
@@ -138,10 +153,11 @@ func TestPodDrawerShowsEnvironmentAndDirectAdd(t *testing.T) {
 	if n := countText(tt, "Start"); n != 1 {
 		t.Fatalf("Start rendered %d times: %v", n, tt.Texts())
 	}
-	ports, portsOK := tt.Find("Pod port forwards")
+	block, blockOK := tt.Find("Container app")
 	card, cardOK := tt.Find("app container environment, 4 sources")
-	if !portsOK || !cardOK || ports.Y >= card.Y {
-		t.Fatalf("Port Forwards %+v should precede the environment %+v", ports, card)
+	ports, portsOK := tt.Find("Pod port forwards")
+	if !blockOK || !cardOK || !portsOK || card.Y < block.Y || card.Y+card.H > block.Y+block.H || card.Y >= ports.Y {
+		t.Fatalf("editor %+v is not inside its container %+v, above Port Forwards %+v", card, block, ports)
 	}
 	if _, ok := tt.Find("Edit POD_NAME in app"); ok {
 		t.Fatal("valueFrom variable exposed plain-value editing")
@@ -163,6 +179,9 @@ func TestPodDrawerShowsEnvironmentAndDirectAdd(t *testing.T) {
 	}
 	a.errText = ""
 	a.forwardLocal = "8080"
+	if err := tt.Click("Edit environment of setup"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tt.Click("Edit INIT_VAR in setup"); err != nil {
 		t.Fatal(err)
 	}
@@ -314,11 +333,17 @@ func TestStandalonePodEnvironmentIsTruthfullyReadOnly(t *testing.T) {
 	a := podsApp(noUsage)
 	a.pods["shop/web"].Spec.Containers[0].Env = []corev1.EnvVar{{Name: "PLAIN", Value: "visible"}}
 	tt := podDrawer(a, 1600, 3000)
-	if !tt.HasText("Live Pod environment is immutable") {
-		t.Fatalf("missing immutable state: %v", tt.Texts())
+	if !tt.HasText("1 Environmental Variables") {
+		t.Fatalf("missing the read-only environment: %v", tt.Texts())
 	}
-	if _, ok := tt.Find("Add environment variable to app"); ok {
-		t.Fatal("standalone Pod exposed environment mutation")
+	// The pencil is disabled: a click opens no editor.
+	if err := tt.Click("Edit environment of app"); err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range []string{"Add environment variable to app", "Edits Deployment/web · rolls Pods"} {
+		if _, ok := tt.Find(absent); ok || tt.HasText(absent) {
+			t.Fatalf("standalone Pod exposed environment mutation: %q", absent)
+		}
 	}
 }
 
@@ -335,6 +360,41 @@ func TestPodLinkOpensNodeInDrawer(t *testing.T) {
 	}
 	if a.tabs.Screen(a.active) != "pods" || a.listQuery != "web" {
 		t.Fatalf("the link left the Pods list: screen %q query %q", a.tabs.Screen(a.active), a.listQuery)
+	}
+}
+
+// A real press and release on the Node link of a row nobody chose: the
+// link wins over the cell's own choice of the row. The drawer ends on the
+// node, over the pod the press chose, so Back returns to the pod.
+func TestPodLinkOnUnselectedRowOpensLinkedObject(t *testing.T) {
+	a := podsApp(noUsage)
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Children(func() { a.drawPods(c, c.Theme()) })
+			a.drawResourceDrawer(c, c.Theme(), "pods")
+		})
+	}, 1600, 900)
+	if a.row != -1 || len(navIDs(a)) != 0 {
+		t.Fatalf("a row was chosen before the click: row %d history %v", a.row, navIDs(a))
+	}
+	link, ok := tt.Find("Open node-a")
+	if !ok {
+		t.Fatalf("no node link: %v", tt.Texts())
+	}
+	x, y := link.X+link.W/2, link.Y+link.H/2
+	tt.Press(x, y)
+	tt.Frame()
+	tt.Release(x, y)
+	tt.Frame()
+	tt.Frame()
+	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web", "Node: node-a"}) {
+		t.Fatalf("drawer history = %v, want [Pod: web Node: node-a]", got)
+	}
+	if !tt.HasText("Node: node-a") || tt.HasText("Pod: web") {
+		t.Fatalf("drawer does not show the node: %v", tt.Texts())
+	}
+	if a.tabs.Screen(a.active) != "pods" || a.listKey != "shop/web" {
+		t.Fatalf("screen %q chosen row %q", a.tabs.Screen(a.active), a.listKey)
 	}
 }
 

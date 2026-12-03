@@ -53,24 +53,6 @@ func Facts(c *ui.Context, t *ui.Theme, facts []Fact, d Density) {
 	Props(c, t, rows, d)
 }
 
-// DetailView paints a selected object's title and body.
-func DetailView(c *ui.Context, t *ui.Theme, d Detail, actions func(*ui.Context), density Density) {
-	if d.Title != "" || actions != nil {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if d.Title != "" {
-				e := ui.Text(c, d.Title).FontSize(16).Bold().Grow(1).MinWidth(0)
-				if d.Tone != ToneNone && t != nil {
-					e.TextColor(d.Tone.Color(t))
-				}
-			}
-			if actions != nil {
-				actions(c)
-			}
-		})
-	}
-	DetailBody(c, t, d, actions, density)
-}
-
 // DetailBody paints facts and groups below a shell-owned title, laid out
 // for density.
 func DetailBody(c *ui.Context, t *ui.Theme, d Detail, actions func(*ui.Context), density Density) {

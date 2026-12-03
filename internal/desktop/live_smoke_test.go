@@ -244,8 +244,8 @@ func TestLiveDesktopSmoke(t *testing.T) {
 		got := waitUntil(t, 90*time.Second, "pod usage", func() bool {
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			cpu, mem := podUsageCells(podUsageMap(a.usage), ns, pod)
-			return cpu != dash || mem != dash
+			_, ok := a.podUsage[ns+"/"+pod]
+			return ok
 		})
 		if !got {
 			t.Skip("metrics lag")

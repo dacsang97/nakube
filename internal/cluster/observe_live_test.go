@@ -38,12 +38,10 @@ func TestLiveMetrics(t *testing.T) {
 	}
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
-		u, err := s.Usage(ctx)
-		if err == nil {
-			for _, p := range u.Pods {
-				if p.Namespace == ns && p.Name == "nk-metrics" {
-					return
-				}
+		pods, ok, err := s.PodUsages(ctx, []string{ns})
+		if err == nil && ok {
+			if _, found := pods[ns+"/nk-metrics"]; found {
+				return
 			}
 		}
 		time.Sleep(5 * time.Second)

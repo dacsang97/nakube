@@ -86,5 +86,4 @@ var iconByID = map[string]string{
 	"istio-authorizationpolicies":  lucide.ShieldAlert,
 	"istio-requestauthentications": lucide.KeyRound,
 	"settings":                     lucide.Settings,
-	"catalog":                      lucide.Plus,
 }

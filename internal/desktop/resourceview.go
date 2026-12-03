@@ -355,7 +355,6 @@ func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, ro
 		kit.Props(c, t, a.podProps(pod, now), d)
 		a.drawPodContainers(c, t, id.Namespace, id.Name)
 		a.drawPodPortForwards(c, t, pod)
-		a.drawPodEnvironmentSection(c, t, pod)
 		a.drawPodConditions(c, t, pod, d)
 		if lines := tolerationLines(pod.Spec.Tolerations); len(lines) > 0 {
 			kit.Heading(c, t, "Tolerations")

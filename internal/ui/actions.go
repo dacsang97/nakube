@@ -55,9 +55,3 @@ func ActionButton(c *ui.Context, t *ui.Theme, icon *ui.SVG, label string, danger
 	})
 	return b
 }
-
-// ActionGrid lays action buttons out in rows that wrap, with the gap of a
-// grid of IconCell squares.
-func ActionGrid(c *ui.Context) ui.Element {
-	return ui.Row(c).Gap(4).Wrap().AlignItems(ui.Center).MinWidth(0)
-}

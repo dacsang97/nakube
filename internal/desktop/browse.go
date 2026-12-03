@@ -720,7 +720,7 @@ func (a *App) loadList(id string) {
 
 func isLive(id string) bool {
 	switch id {
-	case "", "overview", "workloads", "pods", "nodes", "namespaces", "events", "port-forwards", "settings", "catalog":
+	case "", "overview", "workloads", "pods", "nodes", "namespaces", "events", "port-forwards", "settings":
 		return true
 	default:
 		return isControllerScreen(id)

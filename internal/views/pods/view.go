@@ -24,11 +24,11 @@ const (
 	colStatus
 )
 
-// Draw paints the pod list. onOpen follows a Controlled By or Node link to
-// that object (a Node's namespace is ""). tools, when non-nil, draws extra
+// Draw paints the pod list. onOpen follows a Controlled By or Node link in
+// table row row to that object (a Node's namespace is ""). tools, when non-nil, draws extra
 // toolbar controls, as the namespace selector; onCreate, when non-nil, shows
 // "+ Create".
-func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, state *ui.ListState, loading bool, now time.Time, onOpen func(kind, namespace, name string), onCreate func()) kit.Selection {
+func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, state *ui.ListState, loading bool, now time.Time, onOpen func(row int, kind, namespace, name string), onCreate func()) kit.Selection {
 	empty := "None"
 	if page.Total > 0 && len(page.Rows) == 0 {
 		empty = "No matches"
@@ -46,14 +46,18 @@ func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, st
 		Rows:     len(page.Rows),
 		State:    state,
 		Cell: func(c *ui.Context, row, col int) {
-			cell(c, t, page.Rows[row], col, kit.Chosen(state, row, col), now, onOpen)
+			var open func(kind, namespace, name string)
+			if onOpen != nil {
+				open = func(kind, namespace, name string) { onOpen(row, kind, namespace, name) }
+			}
+			cell(c, t, page.Rows[row], col, kit.Chosen(state, row, col), now, open)
 		},
 	})
 }
 
 func columns() []kit.Column {
 	return []kit.Column{
-		{ID: ColName, Title: "Name", MinWidth: 180, Sortable: true},
+		{ID: ColName, Title: "Name", Width: 220, Sortable: true, Pinned: true},
 		{ID: ColNamespace, Title: "Namespace", Width: 120, Sortable: true},
 		{ID: ColContainers, Title: "Containers", Width: 96},
 		{ID: ColCPU, Title: "CPU", Width: 72, Align: ui.End, Sortable: true},
@@ -158,10 +162,23 @@ func link(c *ui.Context, t *ui.Theme, text, tip string, linked, on bool, open fu
 	e.Children(func() {
 		ui.Text(c, text).SingleLine().TextColor(color)
 	})
+	// The link opens on the press, not the release: the press also chooses
+	// the row (kit.Cell), which opens the drawer and narrows the table, so
+	// by the release the link may have moved from under the pointer. The
+	// press lands in the next frame, after the row's choice, so the linked
+	// object opens over the pod.
+	pressed := ui.Local(e, "press", func() bool { return false })
+	e.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+			*pressed = true
+		}
+		return false
+	})
 	// The table owns Enter for row submission; the focused link must
 	// claim it more narrowly. Register both keys on every frame.
 	enter, space := e.Shortcut(0, ui.KeyEnter), e.Shortcut(0, ui.KeySpace)
-	if e.Clicked() || enter || space {
+	if *pressed || enter || space {
+		*pressed = false
 		open()
 	}
 }

@@ -15,9 +15,8 @@ DerivedData/
 /dist/
 /docs/
 
-# local planning notes and test harness; the journals stay tracked
-plans/*
-!plans/journals/
+# local planning notes and test harness
+plans/
 scripts/orbstack-test.sh
 
 # Editor settings

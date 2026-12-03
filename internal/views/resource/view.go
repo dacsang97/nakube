@@ -232,30 +232,6 @@ func BodyActions(kind string) []string {
 	return body
 }
 
-// Buttons paints the actions for a kind as icon buttons, labeled when d is
-// wide. The caller owns the selected row.
-func Buttons(c *ui.Context, t *ui.Theme, kind string, icons func(string) *ui.SVG, d kit.Density, on func(string)) {
-	actionButtons(c, t, Actions(kind), icons, d, on)
-}
-
-func actionButtons(c *ui.Context, t *ui.Theme, names []string, icons func(string) *ui.SVG, d kit.Density, on func(string)) {
-	if len(names) == 0 {
-		return
-	}
-	kit.ActionGrid(c).Children(func() {
-		for _, action := range names {
-			var icon *ui.SVG
-			if icons != nil {
-				icon = icons(ActionIcon(action))
-			}
-			b := kit.ActionButton(c, t, icon, actionLabel(action), Destructive(action), d == kit.DensityWide)
-			if b.Clicked() && on != nil {
-				on(action)
-			}
-		}
-	})
-}
-
 // actionIcons are the Lucide icons of the actions.
 var actionIcons = map[string]string{
 	"logs":      lucide.ScrollText,

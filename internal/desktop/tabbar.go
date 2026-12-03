@@ -486,13 +486,6 @@ func tabInactive(t *ui.Theme) ui.Color {
 	return t.Surface
 }
 
-func tabIcon(screen string) *ui.SVG {
-	if screen == "catalog" {
-		return kit.Icon(lucide.Plus)
-	}
-	return IconFor(screen)
-}
-
 func (a *App) openDetail(kind, objectKind, namespace, name, title string) {
 	a.ensureTabs()
 	parent := a.tabs.Screen(a.active)
@@ -593,5 +586,5 @@ func tabGlyph(tab *mainTab) *ui.SVG {
 			return kit.Icon(lucide.FileCog)
 		}
 	}
-	return tabIcon(tab.screen)
+	return IconFor(tab.screen)
 }

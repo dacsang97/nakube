@@ -159,11 +159,4 @@ func TestLiveScaleRestart(t *testing.T) {
 		t.Fatalf("restartedAt before=%q after=%q", before, after)
 	}
 
-	text, err := s.Describe(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(text, "Replicas:") {
-		t.Fatalf("describe lacks Replicas:\n%s", text)
-	}
 }

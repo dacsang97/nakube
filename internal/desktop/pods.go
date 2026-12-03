@@ -44,17 +44,20 @@ func (a *App) drawPods(c *ui.Context, t *ui.Theme) {
 		keys[i] = row.Key
 	}
 	a.bindList(keys)
-	// A Controlled By or Node link opens that object over the pod in the
-	// drawer, after the row's own choice, so Back returns to the pod.
+	// A Controlled By or Node link chooses its row and opens the linked
+	// object over that pod in the drawer, so Back returns to the pod.
 	var link cluster.Identity
-	selection := pods.Draw(c, t, page, a.namespaceSelector(c, t), &a.listQuery, &a.listState, loading, now, func(kind, namespace, name string) {
-		link = mustIdentity(kind, namespace, name)
+	linkRow := -1
+	selection := pods.Draw(c, t, page, a.namespaceSelector(c, t), &a.listQuery, &a.listState, loading, now, func(row int, kind, namespace, name string) {
+		linkRow, link = row, mustIdentity(kind, namespace, name)
 	}, a.OpenCreate)
-	if selection.Valid && (selection.Changed || selection.Submitted) {
-		a.openResource(page.Rows[selection.Index].Identity)
-	}
-	if link.Name != "" {
+	switch {
+	case linkRow >= 0 && linkRow < len(page.Rows):
+		a.row = linkRow
+		a.openResource(page.Rows[linkRow].Identity)
 		a.pushResource(link)
+	case selection.Valid && (selection.Changed || selection.Submitted):
+		a.openResource(page.Rows[selection.Index].Identity)
 	}
 	a.finishInspect(keys)
 }
