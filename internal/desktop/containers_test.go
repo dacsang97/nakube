@@ -6,12 +6,10 @@ import (
 	"github.com/egoist/mygo/ui"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	"github.com/dacsang97/nakube/internal/cluster"
 )
 
 func TestPodPanelListsContainers(t *testing.T) {
-	a := New(cluster.NewSession())
+	a := isolatedApp(t)
 	a.row = -1
 	a.pods["prod/api"] = &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "api"},

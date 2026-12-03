@@ -97,8 +97,12 @@ func TestLogSelectionHoldsFollow(t *testing.T) {
 	if got := copied(tt); got != "L0199." {
 		t.Fatalf("selection after new lines copied %q", got)
 	}
-	tt.Advance(time.Second)        // not a double click with the drag
-	tt.ClickAt(r.X+0.5, r.Y+r.H/2) // a click clears the selection
+	tt.Advance(time.Second) // not a double click with the drag
+	// A click clears the selection. It lands mid-list: a press within
+	// the list's bottom edge, where L0199 sits, scrolls it as a drag
+	// selecting past the edge does, and selects again.
+	mid := mustFind(t, tt, "L0190.")
+	tt.ClickAt(mid.X+0.5, mid.Y+mid.H/2)
 	lines = numbered(270)
 	tt.Frame()
 	tt.Frame()

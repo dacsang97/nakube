@@ -174,6 +174,12 @@ func TestSelectorHundredNamespacesStaysOneRow(t *testing.T) {
 	if err := tt.Click("ns-047"); err != nil {
 		t.Fatal(err)
 	}
+	// Eleven rows overflow the popover, so ns-049 sits past its bottom
+	// edge by however tall the font makes a row: scroll it into view.
+	tt.Scroll(panel.X+panel.W/2, panel.Y+panel.H/2, 0, popoverHeight)
+	if r, ok := tt.Find("ns-049"); !ok || r.H == 0 || r.Y+r.H > panel.Y+panel.H {
+		t.Fatalf("ns-049 %v not scrolled into popover %v", r, panel)
+	}
 	if err := tt.Click("ns-049"); err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +187,7 @@ func TestSelectorHundredNamespacesStaysOneRow(t *testing.T) {
 	if !tt.HasText("ns-045, ns-047 +1") {
 		t.Fatalf("button label after 3 picks: %q", tt.Texts())
 	}
+	tt.Scroll(panel.X+panel.W/2, panel.Y+panel.H/2, 0, -popoverHeight)
 
 	// The All entry sits above the namespaces in the checklist.
 	row, _ := tt.Find("ns-040")

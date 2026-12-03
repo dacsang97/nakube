@@ -9,10 +9,16 @@ import (
 	"github.com/dacsang97/nakube/internal/cluster"
 )
 
+// isolatedApp is an App whose saved state (catalog.json, the context
+// file, the rail, the theme) lives in a fresh directory: os.UserConfigDir
+// reads $XDG_CONFIG_HOME before $HOME on Linux, and CI runners set it, so
+// HOME alone would let one test's saved namespace filter reach the next.
 func isolatedApp(t *testing.T) *App {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("KUBECONFIG", filepath.Join(home, "missing.yaml"))
 	return New(cluster.NewSession())
 }
 
