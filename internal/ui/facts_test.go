@@ -33,3 +33,21 @@ func TestFactsAreOneColumnWithFixedKeys(t *testing.T) {
 		}
 	}
 }
+
+// A long key widens the key column rather than breaking inside a word.
+func TestPropsLongKeyStaysWhole(t *testing.T) {
+	const key = "PodReadyToStartContainersXYZ12" // 30 characters
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Width(520).Children(func() {
+			Props(c, c.Theme(), []Prop{{Key: "Ready", Value: "True"}, {Key: key, Value: "True"}}, DensityMedium)
+		})
+	}, 600, 300)
+	short, _ := tt.Find("Ready")
+	r, ok := tt.Find(key)
+	if !ok {
+		t.Fatalf("no %q in %v", key, tt.Texts())
+	}
+	if r.H > short.H+1 {
+		t.Fatalf("%q is %vpx tall, more than a line (%v): broken mid-word", key, r.H, short.H)
+	}
+}

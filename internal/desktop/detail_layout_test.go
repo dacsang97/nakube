@@ -106,6 +106,29 @@ func mustFind(t *testing.T, tt *ui.Tester, s string) ui.Rect {
 	return r
 }
 
+// selectScrollEdge is how near the top or bottom of a scroll container a
+// press dragging a text selection scrolls it, a step each frame (mygo's
+// scrollTextSelection).
+const selectScrollEdge = 32
+
+// findClearOfDrawerEdges scrolls the drawer until the element labelled s
+// sits midway down it, clear of the edges where a drag selecting text
+// scrolls the drawer under the pointer, and returns where it is then. Where
+// a row lands depends on the platform's font metrics, so no window height
+// keeps one clear of the edges everywhere.
+func findClearOfDrawerEdges(t *testing.T, tt *ui.Tester, s string) ui.Rect {
+	t.Helper()
+	content := mustFind(t, tt, "Detail content")
+	r := mustFind(t, tt, s)
+	mid := content.Y + content.H/2
+	tt.Scroll(content.X+content.W/2, mid, 0, r.Y+r.H/2-mid)
+	r = mustFind(t, tt, s)
+	if r.Y < content.Y+selectScrollEdge || r.Y+r.H > content.Y+content.H-selectScrollEdge {
+		t.Fatalf("%q at %v is within %dpx of the edges of the drawer %v", s, r, selectScrollEdge, content)
+	}
+	return r
+}
+
 func navIDs(a *App) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -143,8 +166,8 @@ func TestRowClickOpensDrawerBesideList(t *testing.T) {
 	mustFind(t, tt, "+ Create") // the list's header is still drawn
 	mustFind(t, tt, "db-0")     // and its rows
 	main, drawer := mustFind(t, tt, "Main content panel"), mustFind(t, tt, "Resource details")
-	if drawer.X < main.X+main.W || drawer.Y != main.Y || drawer.W != defaultDetailW {
-		t.Fatalf("drawer %v is not a %v card right of the list %v", drawer, defaultDetailW, main)
+	if drawer.X < main.X+main.W || drawer.Y != main.Y || drawer.W != defaultDetailMax {
+		t.Fatalf("drawer %v is not a %v card right of the list %v", drawer, defaultDetailMax, main)
 	}
 	if got := navIDs(a); !slices.Equal(got, []string{"Pod: web-abc-1"}) {
 		t.Fatalf("history = %v", got)
@@ -269,33 +292,36 @@ func TestPodPageSectionsInLensOrder(t *testing.T) {
 func TestPropertiesLinksChipsAndDisclosures(t *testing.T) {
 	a, tt := podDetailApp(t, 0, 1568, 4000)
 	page := drawerTexts(t, tt)
-	for _, want := range []string{"2 Labels", "1 Annotations", "Running", "Code nginx:1", "http: 8080/TCP", "1 Environmental Variables", "Code /var/run/secrets/kubernetes.io/serviceaccount", "from kube-api-access (ro)", "CPU 6m", "Memory 30.0 Mi"} {
+	for _, want := range []string{"2 Labels", "1 Annotation", "Running", "nginx:1", "http: 8080/TCP", "1 Environmental Variable", "/var/run/secrets/kubernetes.io/serviceaccount", "from kube-api-access (ro)", "CPU 6 mCPU", "Memory 30.0 Mi"} {
 		if !slices.Contains(page, want) {
 			t.Fatalf("drawer missing %q: %v", want, page)
 		}
 	}
-	if slices.Contains(page, "Code app=web") {
+	if slices.Contains(page, "app=web") {
 		t.Fatal("labels show before the disclosure opens")
 	}
 	if err := tt.Click("Toggle Labels"); err != nil {
 		t.Fatal(err)
 	}
-	if page := drawerTexts(t, tt); !slices.Contains(page, "Code app=web") || !slices.Contains(page, "Code tier=front") {
+	if page := drawerTexts(t, tt); !slices.Contains(page, "app=web") || !slices.Contains(page, "tier=front") {
 		t.Fatalf("open Labels: %v", page)
 	}
 	if err := tt.Click("Toggle Labels"); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(drawerTexts(t, tt), "Code app=web") {
+	if slices.Contains(drawerTexts(t, tt), "app=web") {
 		t.Fatal("Labels did not close")
 	}
 	if err := tt.Click("Toggle Environment"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(drawerTexts(t, tt), "Code MODE=prod") {
+	if !slices.Contains(drawerTexts(t, tt), "MODE=prod") {
 		t.Fatal("Environment did not open")
 	}
-	mustFind(t, tt, "Forward app")
+	// The port links forward; Forward… is under Port Forwards only.
+	if _, ok := tt.Find("Forward app"); ok {
+		t.Fatal("the Ports row repeats Forward…")
+	}
 	// The Namespace value is a link to the namespace: click it where the
 	// value column starts.
 	row := mustFind(t, tt, "Namespace row")
@@ -554,7 +580,7 @@ func TestDrawerHeaderActionOrder(t *testing.T) {
 }
 
 // The header has no Copy button: clicking the title copies the object's
-// name, not the title, and a "Copied" check follows the title.
+// name, not the title, and "Copied" shows after the title.
 func TestDrawerTitleCopiesName(t *testing.T) {
 	_, tt := podDetailApp(t, 0, 1568, 882)
 	header := mustFind(t, tt, "Detail header")
@@ -579,9 +605,14 @@ func TestDrawerTitleCopiesName(t *testing.T) {
 	if got := tt.Clipboard(); got != "web-abc-1" {
 		t.Fatalf("title click copied %q, want the full name", got)
 	}
+	// "Copied" follows the title on its line, over the header; the title
+	// keeps its place and width.
 	copied := mustFind(t, tt, "Copied")
-	if copied.Y > header.Y+header.H || copied.X < title.X {
-		t.Fatalf("Copied at %v is not beside the title %v", copied, title)
+	if mid := copied.Y + copied.H/2; mid < title.Y || mid > title.Y+title.H || copied.X < title.X+title.W {
+		t.Fatalf("Copied at %v is not after the title %v on its line", copied, title)
+	}
+	if after := mustFind(t, tt, "Pod: web-abc-1"); after != title {
+		t.Fatalf("the title moved from %v to %v when Copied showed", title, after)
 	}
 	tt.Advance(3 * time.Second)
 	if _, ok := tt.Find("Copied"); ok {
@@ -594,11 +625,9 @@ func TestDrawerTitleCopiesName(t *testing.T) {
 // drag over a code chip selects its text, Cmd+C copies the selection, and
 // a drag from one value into the next row selects across both.
 func TestDrawerTextSelectsAndCopies(t *testing.T) {
-	// Tall enough that the rows dragged over sit clear of the drawer's
-	// bottom edge, where a drag scrolls, under the Metrics charts.
-	_, tt := podDetailApp(t, 0, 1568, 1100)
+	_, tt := podDetailApp(t, 0, 1568, 882)
 	// The value sits past the key column and the row's gap.
-	key := mustFind(t, tt, "QoS Class")
+	key := findClearOfDrawerEdges(t, tt, "QoS Class")
 	x, y := key.X+key.W+8+6, key.Y+key.H/2
 	tt.Advance(time.Second)
 	tt.ClickAt(x, y)
@@ -624,7 +653,7 @@ func TestDrawerTextSelectsAndCopies(t *testing.T) {
 	}
 
 	tt.Advance(time.Second)
-	chip := mustFind(t, tt, "Code nginx:1")
+	chip := findClearOfDrawerEdges(t, tt, "nginx:1")
 	cy := chip.Y + chip.H/2
 	tt.Press(chip.X+8.5, cy)
 	tt.Move(chip.X+chip.W/2, cy)

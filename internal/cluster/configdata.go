@@ -11,6 +11,9 @@ import (
 // ConfigData is a ConfigMap's contents. Binary maps each binaryData key to
 // its byte length; the bytes themselves are not returned.
 type ConfigData struct {
+	// Meta is the ConfigMap's metadata: its creation time, labels and
+	// annotations for the drawer's Properties.
+	Meta   metav1.ObjectMeta
 	Data   map[string]string
 	Binary map[string]int
 }
@@ -39,7 +42,7 @@ func (s *Session) ConfigMapData(ctx context.Context, namespace, name string) (Co
 	if err != nil {
 		return ConfigData{}, err
 	}
-	out := ConfigData{Data: make(map[string]string, len(cm.Data)), Binary: make(map[string]int, len(cm.BinaryData))}
+	out := ConfigData{Meta: cm.ObjectMeta, Data: make(map[string]string, len(cm.Data)), Binary: make(map[string]int, len(cm.BinaryData))}
 	for k, v := range cm.Data {
 		out.Data[k] = v
 	}

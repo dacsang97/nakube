@@ -6,15 +6,12 @@ import (
 	"strconv"
 )
 
-// MilliText formats CPU millicores: whole cores without a unit, else "250m".
+// MilliText formats CPU millicores as CPUText does: "250 mCPU", "8 cores".
 func MilliText(milli int64) string {
-	if milli%1000 == 0 {
-		return strconv.FormatInt(milli/1000, 10)
-	}
-	return strconv.FormatInt(milli, 10) + "m"
+	return CPUText(float64(milli) / 1000)
 }
 
-// CPUText formats a CPU amount given in cores for a chart, with its unit
+// CPUText formats a CPU amount given in cores, with its unit
 // spelled out: "250 mCPU" under one core, else "1.5 cores". Kubernetes's
 // bare "250m" reads as minutes beside a "5m / 15m / 1h" range.
 func CPUText(cores float64) string {

@@ -20,7 +20,7 @@ const (
 
 // Draw paints the node list. It does not load it.
 func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, state *ui.ListState, loading bool) kit.Selection {
-	empty := "None"
+	empty := "No nodes"
 	if page.Total > 0 && len(page.Rows) == 0 {
 		empty = "No matches"
 	}

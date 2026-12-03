@@ -54,29 +54,36 @@ const (
 //   - height: the header is pinned and only the page scrolls, so the
 //     actions and X stay in reach in a short window.
 const (
-	defaultDetailW = 560
-	minDetailW     = 300
-	maxDetailW     = 960
-	minEditorW     = 320
-	detailNarrowW  = 420
-	detailWideW    = 720
+	// The default drawer takes defaultDetailShare of the width the list
+	// and the drawer share, within defaultDetailMin–defaultDetailMax: 560
+	// at 1568, 400 at 1100, which leaves the list room for its header.
+	defaultDetailMin   = 400
+	defaultDetailMax   = 560
+	defaultDetailShare = 0.45
+	minDetailW         = 300
+	maxDetailW         = 960
+	minEditorW         = 320
+	detailNarrowW      = 420
+	detailWideW        = 720
 )
 
 // detailPanelWidth is the detail card's width in this frame: the width the
-// user dragged to, or the default, within what the window leaves.
+// user dragged to, or the default for this window, within what the window
+// leaves.
 func (a *App) detailPanelWidth(c *ui.Context) float32 {
-	w := a.detailWidth
-	if w == 0 {
-		w = defaultDetailW
-	}
-	w = min(max(w, minDetailW), maxDetailW)
 	window, _ := c.Size()
 	rail := float32(activityBarW)
 	if a.railExpanded {
 		rail = railExpandedW
 	}
-	room := window - rail - a.sideWidth() - minEditorW - 4*shellGap
-	if w > room {
+	// shared is what the list and the drawer split between them.
+	shared := window - rail - a.sideWidth() - 4*shellGap
+	w := a.detailWidth
+	if w == 0 {
+		w = min(max(defaultDetailShare*shared, defaultDetailMin), defaultDetailMax)
+	}
+	w = min(max(w, minDetailW), maxDetailW)
+	if room := shared - minEditorW; w > room {
 		w = max(room, 240)
 	}
 	return w
@@ -134,8 +141,9 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 	density := detailDensity(width)
 	rightPanel(c, t, panel.label, width).Children(func() {
 		ui.Row(c).Height(sideTitleH).Shrink(0).Padding(0, 8, 0, 12).Gap(4).AlignItems(ui.Center).Background(tabInactive(t)).Label("Detail panel header").Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
-				a.copyTitle(c, t, panel.title, panel.copyText, panel.label+"\x00"+panel.title+"\x00"+panel.copyText)
+			row := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center)
+			row.Children(func() {
+				a.copyTitle(c, t, row, IconFor(screenID(a.router.Path())), panel.title, panel.copyText, panel.label+"\x00"+panel.title+"\x00"+panel.copyText)
 			})
 			// The drawer's grammar (resource.ActionBar): Edit, the destructive
 			// Remove, then Close, the groups set apart.
@@ -164,25 +172,106 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 	})
 }
 
-// copyTitle paints a header's title as the way to copy text, the object's
-// full name however the title is cut: a click writes it to the clipboard
-// and a check named "Copied" follows the title for two seconds. key tells
-// this header's copy from another's.
-func (a *App) copyTitle(c *ui.Context, t *ui.Theme, title, text, key string) {
-	b := ui.Button(c, "").Padding(0, 0, 0, 4).Radius(4).Border(0, ui.Transparent).Background(ui.Transparent).
-		Justify(ui.Start).Shrink(1).MinWidth(0).Cursor(ui.CursorPointer).Tooltip(text + " — click to copy")
-	b.Children(func() {
-		ui.Text(c, title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0)
-	})
+// copyTitle paints a header's title, led by its kind's icon, as the way to
+// copy text, the object's full name however the title is cut: a click
+// writes it to the clipboard and "Copied" shows for two seconds. row is the
+// title's row in the header; the feedback stays in it, never over the
+// header's buttons, and the title never moves for it (copyFeedback). key
+// tells this header's copy from another's.
+func (a *App) copyTitle(c *ui.Context, t *ui.Theme, row ui.Element, icon *ui.SVG, title, text, key string) {
+	b := ui.Button(c, "").Padding(0, 0, 0, 4).Gap(titleIconGap).AlignItems(ui.Center).Radius(4).Border(0, ui.Transparent).
+		Background(ui.Transparent).Justify(ui.Start).Shrink(1).MinWidth(0).Cursor(ui.CursorPointer).
+		Tooltip(text + " — click to copy")
 	if b.Clicked() {
 		c.WriteClipboard(text)
 		a.detailCopiedKey = key
 		a.detailCopiedUntil = c.Now().Add(2 * time.Second)
 		c.After(2 * time.Second)
 	}
+	feedback := copyNone
 	if a.detailCopiedKey == key && c.Now().Before(a.detailCopiedUntil) {
-		ui.Icon(c, kit.Icon(lucide.Check)).Size(14, 14).Shrink(0).TextColor(t.Success).Label("Copied").Tooltip("Copied")
+		// The free stretch of the title's row after the title, as the last
+		// frame laid them out: before the buttons, or to the line's end
+		// where they wrapped below.
+		r, tb := row.Bounds(), b.Bounds()
+		feedback = copyFeedback(r.X+r.W-(tb.X+tb.W), copyChipWidth(c))
 	}
+	b.Children(func() {
+		// The icon's slot is always there, so swapping it for the check
+		// moves nothing.
+		if feedback == copyInIcon {
+			ui.Icon(c, kit.Icon(lucide.Check)).Size(titleIcon, titleIcon).Shrink(0).TextColor(t.Success).Label("Copied")
+		} else {
+			ui.Icon(c, icon).Size(titleIcon, titleIcon).Shrink(0).TextColor(t.TextMuted)
+		}
+		ui.Text(c, title).FontSize(13).FontWeight(650).SingleLine().Shrink(1).MinWidth(0)
+	})
+	if feedback == copyNone || feedback == copyInIcon {
+		return
+	}
+	// Over the window, just after the title on its line, centred on it.
+	ui.Overlay(c, func() {
+		note := ui.Row(c).AttachTo(b, ui.AnchorRight, ui.AnchorLeft).MarginStart(copyGap).Gap(4).AlignItems(ui.Center).
+			Radius(4).Background(kit.CardFace(t)).Border(1, t.Border).Label("Copied")
+		if feedback == copyCheck {
+			note.Size(copyCheckW, copyCheckW).Justify(ui.Center)
+		} else {
+			note.Padding(2, 6)
+		}
+		note.Children(func() {
+			ui.Icon(c, kit.Icon(lucide.Check)).Size(12, 12).Shrink(0).TextColor(t.Success)
+			if feedback == copyChip {
+				ui.Text(c, "Copied").FontSize(11).SingleLine().TextColor(t.Text)
+			}
+		})
+	})
+}
+
+// copyShown is how a copy is acknowledged in the title's row.
+type copyShown int
+
+const (
+	copyNone   copyShown = iota
+	copyChip             // "✓ Copied" after the title
+	copyCheck            // just the ✓ after it
+	copyInIcon           // the ✓ in the title's icon slot
+)
+
+// copyFeedback picks the acknowledgement that fits free, the room after
+// the title: the chip (chip wide), else the check, else the check in the
+// icon's place.
+func copyFeedback(free, chip float32) copyShown {
+	switch {
+	case free >= chip+copyGap:
+		return copyChip
+	case free >= copyCheckW+copyGap:
+		return copyCheck
+	default:
+		return copyInIcon
+	}
+}
+
+// copyChipWidth is the "✓ Copied" chip's width: its check, gap and word,
+// padding and border.
+func copyChipWidth(c *ui.Context) float32 {
+	w, _ := c.MeasureText(0, ui.Span{Text: "Copied", Size: 11})
+	return 12 + 4 + w + 12 + 2
+}
+
+// Title geometry: the kind icon and its gap, the copy feedback's gap after
+// the title, and the check alone's size.
+const (
+	titleIcon    = 14
+	titleIconGap = 6
+	copyGap      = 6
+	copyCheckW   = 18
+)
+
+// titleWidth is the width copyTitle's title takes on one line, icon
+// included, so a header can keep room for it before its buttons.
+func titleWidth(c *ui.Context, title string) float32 {
+	w, _ := c.MeasureText(0, ui.Span{Text: title, Size: 13, Weight: 650})
+	return titleIcon + titleIconGap + w + 6
 }
 
 // detailResize is the detail card's leading edge. A drag keeps the width

@@ -263,21 +263,25 @@ func (s *tabStrip) Select(id string) {
 	s.history = append(without(s.history, id), id)
 }
 
-// Close removes id. The selected tab becomes the last one still in history,
-// else the leftmost remaining tab. The returned id is the tab to show.
+// Close removes id. Closing the selected tab selects its neighbour, as
+// Lens does: the tab to its right, else the one to its left. The returned
+// id is the tab to show.
 func (s *tabStrip) Close(id string) string {
 	was := s.selected == id
+	at := -1
+	for i, t := range s.Visible() {
+		if t.id == id {
+			at = i
+		}
+	}
 	s.drop(id)
 	if !was {
 		return s.selected
 	}
-	if next := s.historyLast(); next != "" {
+	if vis := s.Visible(); len(vis) > 0 {
+		next := vis[min(max(at, 0), len(vis)-1)].id
 		s.Select(next)
 		return next
-	}
-	if vis := s.Visible(); len(vis) > 0 {
-		s.Select(vis[0].id)
-		return vis[0].id
 	}
 	s.selected = ""
 	return ""

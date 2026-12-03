@@ -13,10 +13,13 @@ const (
 	// Connected tab: 35px row, 8px cap. The inverse shoulder is only
 	// beside another tab. The first tab sits on the editor edge with no left S.
 	tabStripH = 35
-	tabMinW   = 80
-	tabMaxW   = 160
-	tabCap    = 8
-	shoulder  = 8
+	// tabMinW keeps a shrunk tab's icon and about eight characters of its
+	// title; tabs shrink toward it before the strip scrolls.
+	tabMinW = 112
+	tabMaxW = 160
+	tabCap  = 8
+	// shoulder is the inverse corner beside the chosen tab.
+	shoulder = 8
 )
 
 // showScreen opens screen from a sidebar click. ephemeral
@@ -305,7 +308,7 @@ func (a *App) syncRouter(screen string) {
 	}
 }
 
-func (a *App) tabKeys(e ui.Element) {
+func (a *App) tabKeys(e shortcuts) {
 	paletteMods := ui.Ctrl
 	if runtime.GOOS == "darwin" {
 		paletteMods = ui.Cmd
@@ -348,23 +351,53 @@ func (a *App) tabKeys(e ui.Element) {
 	}
 }
 
+// drawTabs is the tab strip. The tabs share its width, shrinking toward
+// tabMinW; past that they scroll sideways, the chosen one kept in view,
+// and a chevron menu at the end lists every tab, so none is out of reach.
 func (a *App) drawTabs(c *ui.Context, t *ui.Theme) {
 	a.ensureTabs()
-	ui.Row(c).Height(tabStripH).FillWidth().Shrink(0).Background(tabInactive(t)).Label("Main header").Children(func() {
-		ui.ScrollHorizontal(c).FillWidth().FillHeight().Children(func() {
-			ui.Row(c).FillHeight().Gap(shoulder).Children(func() {
-				vis := a.tabs.Visible()
+	vis := a.tabs.Visible()
+	strip := ui.Row(c).Height(tabStripH).FillWidth().Shrink(0).Background(tabInactive(t)).Label("Main header")
+	// The strip's width as the last frame laid it out, settled with one
+	// more frame while it moves.
+	room := strip.Bounds().W
+	if seen := ui.Local(strip, "room", func() float32 { return 0 }); *seen != room {
+		*seen = room
+		c.After(0)
+	}
+	least := float32(len(vis))*tabMinW + float32(max(len(vis)-1, 0))*shoulder
+	overflow := room > 0 && least > room
+	strip.Children(func() {
+		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
+			ui.Row(c).FillHeight().FillWidth().MinWidth(least).Gap(shoulder).Role(ui.RoleTabList).Label("Tabs").Children(func() {
 				for i, tab := range vis {
 					a.drawTab(c, t, tab, i == 0)
 				}
 			})
 		})
+		if overflow {
+			a.tabOverflowMenu(c, t, vis)
+		}
 	})
+}
+
+// tabOverflowMenu is the chevron at the end of an overflowing strip: a menu of
+// every tab, the chosen one checked, that brings the one picked to front.
+func (a *App) tabOverflowMenu(c *ui.Context, t *ui.Theme, vis []*mainTab) {
+	selected := a.tabs.Selected()
+	ui.PopoverMenuButton(c, "", func(m *ui.Menu) {
+		for _, tab := range vis {
+			if m.Item(tabLabel(tab)).Checked(tab.id == selected).Chosen() {
+				a.activate(tab.id)
+			}
+		}
+	}).Shrink(0).Width(28).Padding(0).FontSize(16).Border(0, ui.Transparent).Background(ui.Transparent).
+		TextColor(t.TextMuted).Tooltip("All tabs").Label("All tabs")
 }
 
 func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 	on := tab.id == a.tabs.Selected()
-	row := ui.Row(c.Key("tab-"+tab.id)).MinWidth(tabMinW).MaxWidth(tabMaxW).FillHeight().Shrink(0).Padding(0, 8).Gap(4).AlignItems(ui.Center)
+	row := ui.Row(c.Key("tab-"+tab.id)).MinWidth(tabMinW).MaxWidth(tabMaxW).FillHeight().Shrink(1).Padding(0, 8).Gap(4).AlignItems(ui.Center)
 	if on {
 		// The outer tab is square on the editor edge. The S is only inward.
 		if first {
@@ -417,16 +450,26 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 		if a.yamlDirty(tab.id) {
 			text = dirtyMark + text
 		}
-		label := ui.Text(c, text).FontSize(13).SingleLine().MinWidth(0).Grow(1)
-		if tab.ephemeral {
-			label.Italic()
+		title.Children(func() {
+			ui.Icon(c, tabGlyph(tab)).Size(16, 16).Shrink(0).TextColor(icon)
+			text := name
+			if dirty {
+				text = dirtyMark + text
+			}
+			label := ui.Text(c, text).FontSize(13).SingleLine().MinWidth(0).Grow(1)
+			if tab.ephemeral {
+				label.Italic()
+			}
+			if on {
+				label.TextColor(t.Text)
+			} else {
+				label.TextColor(t.TextMuted)
+			}
+		})
+		if title.Clicked() {
+			a.activate(tab.id)
 		}
-		if on {
-			label.TextColor(t.Text)
-		} else {
-			label.TextColor(t.TextMuted)
-		}
-		closeBtn := ui.Button(c, "").Size(16, 16).Padding(0).Radius(4).AlignItems(ui.Center).Justify(ui.Center).Tooltip("Close")
+		closeBtn := ui.Button(c, "").Size(16, 16).Padding(0).Radius(4).AlignItems(ui.Center).Justify(ui.Center).Tooltip("Close").Label("Close tab " + name)
 		closeBtn.Border(0, ui.Transparent).TextColor(t.TextMuted)
 		if closeBtn.Hovered() {
 			closeBtn.Background(t.SurfacePressed).TextColor(t.Text)

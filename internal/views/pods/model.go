@@ -82,6 +82,9 @@ type Row struct {
 type Page struct {
 	Rows  []Row
 	Total int
+	// Empty is what the list says with no pods, as "No pods in default";
+	// "No pods" when blank.
+	Empty string
 }
 
 // Build lists pods. usage is keyed "namespace/name"; a pod absent from it
@@ -374,22 +377,4 @@ func sortRows(rows []Row, column string, desc bool) {
 		}
 		return a.Name < b.Name
 	})
-}
-
-// CPU is cores with three decimals.
-func CPU(cores float64) string {
-	return strconv.FormatFloat(cores, 'f', 3, 64)
-}
-
-// Memory is a binary size with one decimal: 81.1MiB, 1.5GiB.
-func Memory(bytes float64) string {
-	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
-	i := 0
-	for bytes >= 1024 && i < len(units)-1 {
-		bytes /= 1024
-		i++
-	}
-	text := strconv.FormatFloat(bytes, 'f', 1, 64)
-	text = strings.TrimSuffix(text, ".0")
-	return text + units[i]
 }

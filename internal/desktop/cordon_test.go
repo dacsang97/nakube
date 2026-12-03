@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,8 +43,8 @@ func TestCordonedNodeDrawerOffersUncordonOnly(t *testing.T) {
 	if i := slices.Index(page, "Schedulable"); i < 0 || page[i+1] != "No (cordoned)" {
 		t.Fatalf("no Schedulable: No (cordoned) in %v", page)
 	}
-	if !slices.Contains(page, "Ready") {
-		t.Fatalf("Conditions lost Ready: %v", page)
+	if !slices.Contains(page, "Ready,SchedulingDisabled") {
+		t.Fatalf("Status is not kubectl's Ready,SchedulingDisabled: %v", page)
 	}
 	uncordon := mustFind(t, tt, "Uncordon")
 	if _, ok := tt.Find("Cordon"); ok {
@@ -118,5 +119,27 @@ func TestPodDrawerFlagsItsCordonedNode(t *testing.T) {
 	badge := mustFind(t, tt, nodes.CordonedBadge.Text)
 	if badge.Y < row.Y || badge.Y+badge.H > row.Y+row.H {
 		t.Fatalf("Cordoned at %v is not in the Node row %v", badge, row)
+	}
+}
+
+// A node drawer says Ready once, as its Status (not again as a condition
+// chip and a condition line), and has a Metrics section.
+func TestNodeDrawerListsReadyOnceWithMetrics(t *testing.T) {
+	_, tt := nodesApp(t)
+	if err := tt.Click("n-ok"); err != nil {
+		t.Fatal(err)
+	}
+	page := drawerTexts(t, tt)
+	n := 0
+	for _, text := range page {
+		if strings.Contains(text, "Ready") && !strings.HasSuffix(text, " row") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("Ready shows %d times in the node drawer: %v", n, page)
+	}
+	if !slices.Contains(page, "Metrics") {
+		t.Fatalf("node drawer has no Metrics section: %v", page)
 	}
 }

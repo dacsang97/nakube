@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -108,7 +109,7 @@ func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSna
 		Title:    labelFor(selected),
 		Err:      snap.err,
 		Notice:   snap.notice,
-		Empty:    emptyText(selected),
+		Empty:    a.emptyListText(selected),
 		Loading:  snap.loading,
 		Columns:  cols,
 		Rows:     rows,
@@ -167,6 +168,8 @@ func (a *App) namespaceFilteredLocked(id string) bool {
 	return ok && !kind.Cluster
 }
 
+// emptyText is the empty text of a list that is not a plain Kubernetes
+// list, "" for one that is (emptyListText).
 func emptyText(id string) string {
 	switch id {
 	case "port-forwards":
@@ -174,8 +177,42 @@ func emptyText(id string) string {
 	case "helm":
 		return "No releases"
 	default:
-		return "None"
+		return ""
 	}
+}
+
+// emptyListText is what a list with no rows says: "No services in
+// default, kube-system", "No services in any namespace", or "No nodes" for
+// a cluster-wide list.
+func (a *App) emptyListText(id string) string {
+	if text := emptyText(id); text != "" {
+		return text
+	}
+	noun := strings.ToLower(labelFor(id))
+	a.mu.Lock()
+	filtered := a.namespaceFilteredLocked(id)
+	sel := a.namespaceSelectionLocked()
+	a.mu.Unlock()
+	if !filtered {
+		return "No " + noun
+	}
+	return "No " + noun + " in " + scopeText(sel)
+}
+
+// scopeText names the namespaces a list shows: the chosen ones, or "any
+// namespace".
+func scopeText(sel map[string]bool) string {
+	names := make([]string, 0, len(sel))
+	for name, on := range sel {
+		if on {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "any namespace"
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 func watchKind(id string) string {

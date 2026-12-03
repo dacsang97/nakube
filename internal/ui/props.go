@@ -28,16 +28,33 @@ type Prop struct {
 	After func(c *ui.Context, t *ui.Theme)
 }
 
-// Props paints a properties table: a muted key column FactKeyWidth(d)
-// wide, the values beside it, a hairline under each row. Values wrap;
-// nothing is cut to an ellipsis.
+// Props paints a properties table: a muted key column, the values beside
+// it, a hairline under each row. The key column is FactKeyWidth(d) wide,
+// or as wide as its longest key up to keyCap(d), so a long key such as
+// "PodReadyToStartContainers" stays whole. Values wrap; nothing is cut to
+// an ellipsis.
 func Props(c *ui.Context, t *ui.Theme, rows []Prop, d Density) {
 	keyW := FactKeyWidth(d)
+	for _, p := range rows {
+		w, _ := c.MeasureText(0, ui.Span{Text: p.Key, Size: t.FontSize})
+		if len(p.Items) > 0 && p.Open != nil {
+			w += 16 // the disclosure mark
+		}
+		keyW = max(keyW, min(w+2, keyCap(d)))
+	}
 	ui.Column(c).MinWidth(0).Children(func() {
 		for _, p := range rows {
 			prop(c, t, p, keyW)
 		}
 	})
+}
+
+// keyCap is the widest a properties key column grows for a long key.
+func keyCap(d Density) float32 {
+	if d == DensityNarrow {
+		return 200
+	}
+	return 260
 }
 
 func prop(c *ui.Context, t *ui.Theme, p Prop, keyW float32) {

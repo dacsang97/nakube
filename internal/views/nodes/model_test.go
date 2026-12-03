@@ -44,7 +44,7 @@ func TestBuildShowsRoleVersionAndUsage(t *testing.T) {
 	if !row.MemKnown || row.Age != "2h" {
 		t.Fatalf("memory known %v age %q", row.MemKnown, row.Age)
 	}
-	if row.Detail.Groups[0].Facts[0].Value != "2" {
+	if row.Detail.Groups[0].Facts[0].Value != "2 cores" {
 		t.Fatalf("capacity %+v", row.Detail.Groups[0].Facts)
 	}
 }

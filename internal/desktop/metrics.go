@@ -198,7 +198,7 @@ func (a *App) drawPodUsageTrend(c *ui.Context, t *ui.Theme, id cluster.Identity,
 }
 
 // drawPodUsageCharts charts history's CPU and memory over the chosen range
-// up to end.
+// up to end: a pod's, or a node's (drawNodeMetrics).
 func (a *App) drawPodUsageCharts(c *ui.Context, t *ui.Theme, history []podSample, end time.Time) {
 	i := min(max(a.metricsRange, 0), len(metricsRangeSpans)-1)
 	start := end.Add(-metricsRangeSpans[i])
@@ -245,6 +245,51 @@ func (a *App) podReadings(id cluster.Identity, now time.Time) []podSample {
 		return []podSample{{At: now, CPUMilli: latest.CPUMilli, MemoryBytes: latest.MemoryBytes}}
 	}
 	return nil
+}
+
+// drawNodeMetrics is a node drawer's Metrics: the node's CPU and memory
+// over the chosen range, from the metrics-server readings the Overview
+// keeps (a.samples), or the latest one before those begin.
+func (a *App) drawNodeMetrics(c *ui.Context, t *ui.Theme, name string) {
+	end := time.Now()
+	var history []podSample
+	a.mu.Lock()
+	for _, s := range a.samples {
+		for _, n := range s.Nodes {
+			if n.Name == name {
+				history = append(history, podSample{At: s.At, CPUMilli: n.CPUMilli, MemoryBytes: n.MemoryBytes})
+			}
+		}
+	}
+	if len(history) == 0 && a.usage.Available {
+		for _, n := range a.usage.Nodes {
+			if n.Name == name {
+				history = []podSample{{At: end, CPUMilli: n.CPUMilli, MemoryBytes: n.MemoryBytes}}
+			}
+		}
+	}
+	reason := "metrics-server has not reported this node yet."
+	if a.metricsSeen && (a.usageErr != nil || !a.usage.Available) {
+		reason = "metrics-server is not available in this cluster."
+	}
+	a.mu.Unlock()
+	var trailing func()
+	if len(history) > 0 {
+		trailing = func() {
+			kit.RangeControl(c, t, &a.metricsRange, metricsRangeLabels, metricsRangeSpans).Label("Metrics range")
+		}
+	}
+	kit.HeadingRow(c, t, "Metrics", trailing)
+	ui.Column(c).Gap(16).MinWidth(0).Children(func() {
+		if len(history) == 0 {
+			ui.Column(c).Gap(4).MinWidth(0).Children(func() {
+				ui.Text(c, "No metrics yet").FontSize(13).FontWeight(500)
+				kit.Note(c, t, reason, "", nil)
+			})
+			return
+		}
+		a.drawPodUsageCharts(c, t, history, end)
+	})
 }
 
 // podMetricsReason says why a pod has no metrics-server reading.

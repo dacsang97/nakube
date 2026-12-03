@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
 const (
@@ -451,7 +452,7 @@ func metricsText(err error, available bool, value string) string {
 }
 
 func formatMilli(milli int64) string {
-	return fmt.Sprintf("%dm", milli)
+	return kit.MilliText(milli)
 }
 
 func formatBytes(n int64) string {

@@ -39,6 +39,7 @@ func (a *App) drawPods(c *ui.Context, t *ui.Theme) {
 
 	a.prepareInspect("pods")
 	page := pods.Build(items, usage, a.listQuery, a.listSort.Column, a.listSort.Descending)
+	page.Empty = a.emptyListText("pods")
 	keys := make([]string, len(page.Rows))
 	for i, row := range page.Rows {
 		keys[i] = row.Key
@@ -112,12 +113,8 @@ func (a *App) drawPodPorts(c *ui.Context, t *ui.Theme, containers []corev1.Conta
 			if !slices.Contains(group.containers, container.Name) {
 				group.containers = append(group.containers, container.Name)
 			}
-			name := port.Name
-			if name == "" {
-				name = "unnamed"
-			}
-			if !slices.Contains(group.names, name) {
-				group.names = append(group.names, name)
+			if port.Name != "" && !slices.Contains(group.names, port.Name) {
+				group.names = append(group.names, port.Name)
 			}
 		}
 	}
@@ -129,17 +126,17 @@ func (a *App) drawPodPorts(c *ui.Context, t *ui.Theme, containers []corev1.Conta
 	}
 	for _, group := range tcp {
 		title := strings.Join(group.containers, ", ")
-		detail := fmt.Sprintf("%s · %d/TCP", strings.Join(group.names, ", "), group.remote)
+		detail := portDetail(group.names, int32(group.remote), "TCP")
 		key := a.podForwardKey(lr, group.remote)
 		a.drawPodPortRow(c.Key(key), t, lr, key, title, detail, group.remote, false)
 	}
 	for _, port := range unsupported {
-		name := port.name
-		if name == "" {
-			name = "unnamed"
+		var names []string
+		if port.name != "" {
+			names = []string{port.name}
 		}
 		title := port.container
-		detail := fmt.Sprintf("%s · %d/%s", name, port.remote, port.protocol)
+		detail := portDetail(names, port.remote, string(port.protocol))
 		ui.Column(c.Key(fmt.Sprintf("%s-%d-%s", title, port.remote, port.protocol))).Gap(4).Padding(8).
 			Radius(4).Background(t.SurfaceHover).Label(title + " unsupported port").Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
@@ -153,6 +150,16 @@ func (a *App) drawPodPorts(c *ui.Context, t *ui.Theme, containers []corev1.Conta
 				FontSize(11).TextColor(t.TextMuted)
 		})
 	}
+}
+
+// portDetail is a port as its row's second line: "80/TCP", or "web ·
+// 80/TCP" where the port has a name.
+func portDetail(names []string, remote int32, protocol string) string {
+	text := fmt.Sprintf("%d/%s", remote, protocol)
+	if len(names) > 0 {
+		text = strings.Join(names, ", ") + " · " + text
+	}
+	return text
 }
 
 func (a *App) drawPodPortRow(c *ui.Context, t *ui.Theme, lr listRow, key, title, detail string, remote uint16, custom bool) {

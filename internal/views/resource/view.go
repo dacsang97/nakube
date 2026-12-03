@@ -73,79 +73,61 @@ func rowMatches(row Row, query string) bool {
 	return false
 }
 
-// Draw paints the list. It does not load it.
+// Draw paints the list on the shared board (kit.DrawBoard): its header,
+// then the table. It does not load it.
 func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
-	if list.Query == nil && list.OnRefresh == nil && list.OnCreate == nil && list.Tools == nil {
-		ui.Text(c, list.Title).FontSize(22).Bold()
-	} else {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, list.Title).FontSize(22).Bold().Shrink(0)
-			if list.Tools != nil {
-				list.Tools()
-			}
-			if list.Query != nil {
-				ui.SearchField(c, list.Query).Grow(1).MinWidth(160).Label("Search")
-			}
-			if list.OnRefresh != nil && ui.Button(c, "Refresh").Shrink(0).Clicked() {
-				list.OnRefresh()
-			}
-			if list.OnCreate != nil && ui.Button(c, "+ Create").Shrink(0).Clicked() {
-				list.OnCreate()
-			}
-		})
-	}
 	// shown maps table rows to list.Rows; nil means every row, in order.
 	var shown []int
+	empty := list.Empty
 	if list.Query != nil && strings.TrimSpace(*list.Query) != "" {
 		shown = Filter(list.Rows, *list.Query)
-		if len(shown) == 0 && len(list.Rows) > 0 && list.Err == "" && list.Notice == "" {
-			ui.Text(c, "No matches").TextColor(t.TextMuted)
-			return kit.Selection{Index: -1}
+		if len(shown) == 0 && len(list.Rows) > 0 {
+			empty = "No matches"
 		}
-	}
-	switch {
-	case list.Err != "":
-		ui.Text(c, list.Err).TextColor(t.Danger)
-	case list.Notice != "":
-		ui.Text(c, list.Notice).TextColor(t.TextMuted)
-	case list.Loading && len(list.Rows) == 0:
-		tableSkeleton(c, t, list.Columns)
-	case len(list.Rows) == 0:
-		text := list.Empty
-		if text == "" {
-			text = "None"
-		}
-		ui.Text(c, text).TextColor(t.TextMuted)
-	}
-	if len(list.Rows) == 0 || list.Selected == nil {
-		return kit.Selection{Index: -1}
 	}
 	count := len(list.Rows)
 	if shown != nil {
 		count = len(shown)
 	}
-	var table ui.Element
-	changed, activated := false, false
-	// MinWidth(0) lets this box shrink below the columns' total, so the
-	// table scrolls sideways (header with it) instead of widening the page.
-	ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Fill().Children(func() {
-		table = ui.Table(c, &ui.ListState{Selected: list.Selected}, columns(list.Columns), count, func(row, col int) {
-			i := row
-			if shown != nil {
-				i = shown[row]
-			}
-			pick := kit.Cell(c, list.Selected, row, func() { ui.Text(c, list.Rows[i].Cells[col]) })
-			changed = changed || pick.Changed
-			activated = activated || pick.Activated
-		}).Fill()
-	})
-	index := *list.Selected
-	valid := index >= 0 && index < count
-	if shown != nil && valid {
-		// Selected is a position in the filtered table; report the row it is.
-		index = shown[index]
+	rowAt := func(row int) int {
+		if shown != nil {
+			return shown[row]
+		}
+		return row
 	}
-	return kit.Selection{Index: index, Valid: valid, Changed: changed || table.Changed(), Submitted: activated || table.Submitted()}
+	state := &ui.ListState{Selected: list.Selected}
+	board := kit.Board{
+		Title:     list.Title,
+		Err:       list.Err,
+		Notice:    list.Notice,
+		Empty:     empty,
+		Loading:   list.Loading,
+		Query:     list.Query,
+		Tools:     list.Tools,
+		OnRefresh: list.OnRefresh,
+		OnCreate:  list.OnCreate,
+		Columns:   columns(c, t, list, rowAt, count),
+		Rows:      count,
+		State:     state,
+		Cell: func(c *ui.Context, row, col int) {
+			cells := list.Rows[rowAt(row)].Cells
+			if col < len(cells) {
+				cell(c, t, list.Columns[col], cells[col], kit.Chosen(state, row, col))
+			}
+		},
+	}
+	if len(list.Rows) > 0 || !list.Loading {
+		board.Count = kit.Count(count, len(list.Rows))
+	}
+	if list.Selected == nil {
+		board.State = nil
+	}
+	sel := kit.DrawBoard(c, t, board)
+	if sel.Valid {
+		// Selected is a position in the filtered table; report the row it is.
+		sel.Index = rowAt(sel.Index)
+	}
+	return sel
 }
 
 // ActionBar paints every allowed action of the row's kind for the details
@@ -387,73 +369,50 @@ func actionLabel(action string) string {
 	return action
 }
 
-// columns sizes the table. Columns with a known short value have a fixed
-// width; Name and the last column share the room left, so the common case
-// fits without scrolling. Their MinWidth keeps header text whole: when even
-// the minimums do not fit, the table scrolls sideways instead.
-func columns(titles []string) []ui.TableColumn {
-	out := make([]ui.TableColumn, len(titles))
-	for i, title := range titles {
-		width := columnWidth(title)
-		col := ui.TableColumn{Title: title, Width: width}
-		if title == "Name" || i == len(titles)-1 {
-			col.Width, col.MinWidth = 0, width
+// cellPad is a table cell's padding on each side, as the Table lays it.
+const cellPad = 10
+
+// columns sizes the table's columns from what they show: each shares the
+// room the pane leaves, down to its longest unbreakable token (a name, an
+// IP, a port) and its title, so no value wraps inside a token; past
+// maxColumn a token ends in an ellipsis. Where even the least widths do
+// not fit, the table scrolls sideways. Numbers and ages align right.
+func columns(c *ui.Context, t *ui.Theme, list List, rowAt func(int) int, count int) []kit.Column {
+	out := make([]kit.Column, len(list.Columns))
+	size := t.FontSize
+	measure := func(s string, weight int) float32 {
+		w, _ := c.MeasureText(0, ui.Span{Text: s, Size: size, Weight: weight})
+		return w
+	}
+	for col, title := range list.Columns {
+		longest, numeric := "", count > 0
+		for row := range min(count, sampleRows) {
+			cells := list.Rows[rowAt(row)].Cells
+			if col >= len(cells) {
+				continue
+			}
+			value := display(title, cells[col])
+			if value != dash && !isNumber(value) && !isAge(title) {
+				numeric = false
+			}
+			for _, token := range tokens(title, value) {
+				if len([]rune(token)) > len([]rune(longest)) {
+					longest = token
+				}
+			}
 		}
-		out[i] = col
+		least := max(measure(title, 600), measure(longest, 0)) + 2*cellPad
+		out[col] = kit.Column{ID: title, Title: title, MinWidth: min(least, maxColumn)}
+		if numeric || isAge(title) {
+			out[col].Align = ui.End
+		}
 	}
 	return out
 }
 
-func columnWidth(title string) float32 {
-	switch title {
-	case "Name":
-		return 180
-	case "Message", "Chart":
-		return 220
-	case "Namespace":
-		return 130
-	case "Age", "Ready", "CPU":
-		return 70
-	case "Status", "Restarts", "Memory", "Phase", "Sync", "Health", "Local", "Remote", "Revision":
-		return 90
-	}
-	return 120
-}
-
-func tableSkeleton(c *ui.Context, t *ui.Theme, titles []string) {
-	cols := titles
-	if len(cols) == 0 {
-		cols = []string{"", "", "", ""}
-	}
-	kit.Status(c, "Loading").Children(func() {
-		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-			for i, title := range cols {
-				headerCell(c, t, title, i)
-			}
-		})
-		for range 6 {
-			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-				for col := range cols {
-					kit.Bar(c, t, barWidth(col), 12)
-				}
-			})
-		}
-	})
-}
-
-func headerCell(c *ui.Context, t *ui.Theme, title string, col int) {
-	ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-		if title != "" {
-			ui.Text(c, title).FontSize(12).TextColor(t.TextMuted).NoWrap()
-			return
-		}
-		kit.Bar(c, t, barWidth(col), 12)
-	})
-}
-
-func barWidth(col int) float32 {
-	if col == 1 {
-		return 140
-	}
-	return 72
-}
+// sampleRows bounds how many rows columns reads to size them; maxColumn is
+// the widest a column asks to be for its longest token.
+const (
+	sampleRows         = 500
+	maxColumn  float32 = 320
+)

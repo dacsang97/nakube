@@ -29,27 +29,31 @@ func Bars(c *ui.Context, t *ui.Theme, start, end time.Time, bars []Sample, max f
 	x := chart.NewBand(slots...).Padding(0.32, 0.55)
 	span := end.Sub(start)
 	well := Tint(t, color)
-	chart.Plot(c, chart.Axes{
-		Bottom: []chart.Tick{
-			{At: 0, Label: clock(start, span)},
-			{At: 1, Label: "now"},
-		},
-		Label: func(_ chart.Side, tick chart.Tick) {
-			ui.Text(c, tick.Label).NoWrap().TextColor(t.TextMuted).FontSize(11)
-		},
-	}, func(area ui.Element) {
-		area.Background(well).Radius(12)
-		for i, bar := range bars {
-			if !bar.OK || bar.Value <= 0 {
-				continue
+	label := func(s string) {
+		ui.Text(c, s).NoWrap().TextColor(t.TextMuted).FontSize(11).FontFeatures("tnum")
+	}
+	ui.Column(c).Gap(4).MinWidth(0).AlignSelf(ui.Stretch).Children(func() {
+		chart.Plot(c, chart.Axes{}, func(area ui.Element) {
+			area.Background(well).Radius(12)
+			for i, bar := range bars {
+				if !bar.OK || bar.Value <= 0 {
+					continue
+				}
+				tip := clock(bar.At, span)
+				if format != nil {
+					tip += "  " + format(bar.Value)
+				}
+				chart.Rect(c, x.Band(i), y.Span(0, bar.Value)).Background(color).Radius(3).Tooltip(tip)
 			}
-			tip := clock(bar.At, span)
-			if format != nil {
-				tip += "  " + format(bar.Value)
-			}
-			chart.Rect(c, x.Band(i), y.Span(0, bar.Value)).Background(color).Radius(3).Tooltip(tip)
-		}
-	}).Height(148).Gap(4)
+		}).Height(132)
+		// The window's ends, kept inside the chart's width as Trend's are,
+		// rather than centred on the plot's edges and past them.
+		ui.Row(c).MinWidth(0).Children(func() {
+			label(clock(start, span))
+			ui.Box(c).Grow(1)
+			label("now")
+		})
+	})
 }
 
 func clock(at time.Time, span time.Duration) string {

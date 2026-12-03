@@ -715,6 +715,15 @@ func (a *App) view(c *ui.Context) {
 	a.mu.Unlock()
 	a.detailPanel = nil
 	a.followRouter()
+	// Asked in the last build, for the board this one builds; one that
+	// builds none drops them, so a later list does not take the focus.
+	if a.focusSearch {
+		kit.FocusSearch(c)
+	}
+	if a.focusList {
+		kit.FocusTable(c)
+	}
+	a.focusSearch, a.focusList = false, false
 
 	t := c.Theme()
 	shell := ui.Row(c).Fill().AlignItems(ui.Stretch).Background(shellBackdrop(t)).Padding(shellGap).Gap(shellGap)

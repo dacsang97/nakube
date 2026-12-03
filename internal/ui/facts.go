@@ -63,20 +63,29 @@ func DetailBody(c *ui.Context, t *ui.Theme, d Detail, actions func(*ui.Context),
 	if actions != nil {
 		actions(c)
 	}
-	Facts(c, t, d.Facts, density)
+	// Each part is a child of the caller's column, so its gap sets them
+	// apart; an empty part draws nothing, or its gap would double the
+	// space under a heading.
+	if len(d.Facts) > 0 {
+		Facts(c, t, d.Facts, density)
+	}
 	for _, group := range d.Groups {
 		if group.empty() {
 			continue
 		}
-		title, facts, chips, lines := group.Title, group.Facts, group.Chips, group.Lines
-		Heading(c, t, title)
-		Facts(c, t, facts, density)
-		if len(chips) > 0 {
-			Chips(c, t, chips, false)
+		Heading(c, t, group.Title)
+		if len(group.Facts) > 0 {
+			Facts(c, t, group.Facts, density)
 		}
-		for _, line := range lines {
-			line := line
-			ui.Text(c, line)
+		if len(group.Chips) > 0 {
+			Chips(c, t, group.Chips, false)
+		}
+		if len(group.Lines) > 0 {
+			ui.Column(c).Gap(4).MinWidth(0).Children(func() {
+				for _, line := range group.Lines {
+					ui.Text(c, line).MinWidth(0)
+				}
+			})
 		}
 	}
 }

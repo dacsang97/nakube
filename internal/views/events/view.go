@@ -20,7 +20,10 @@ const (
 // Draw paints the event list. It does not load it. tools, when non-nil,
 // draws extra toolbar controls, as the namespace selector.
 func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, state *ui.ListState, loading bool) kit.Selection {
-	empty := "None"
+	empty := page.Empty
+	if empty == "" {
+		empty = "No events"
+	}
 	if page.Total > 0 && len(page.Rows) == 0 {
 		empty = "No matches"
 	}

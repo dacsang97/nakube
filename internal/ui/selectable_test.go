@@ -62,7 +62,7 @@ func TestPropsTextSelectsAndCopies(t *testing.T) {
 	}
 
 	tt.Advance(time.Second)
-	code := mustFind(t, tt, "Code "+chip)
+	code := mustFind(t, tt, chip)
 	dragText(tt, code, 8, code.X+8+chipW+0.5)
 	if got := copied(tt); got != "kubectl.kubernetes" {
 		t.Fatalf("drag over the code chip copied %q, want %q", got, "kubectl.kubernetes")

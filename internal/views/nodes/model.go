@@ -203,7 +203,7 @@ func detail(node *corev1.Node, row Row, conds []cond, taints []string) kit.Detai
 	groups := []kit.Group{
 		{Title: "Capacity", Facts: resourceFacts(node.Status.Capacity)},
 		{Title: "Allocatable", Facts: resourceFacts(node.Status.Allocatable)},
-		{Title: "Conditions", Chips: row.Conditions, Lines: condMessages(conds)},
+		{Title: "Conditions", Facts: condFacts(conds)},
 		{Title: "Taints", Lines: taints},
 		{Title: "System", Facts: systemFacts(node)},
 		{Title: "Addresses", Lines: addresses(node)},
@@ -350,15 +350,24 @@ func condText(conds []cond) string {
 	return strings.Join(names, " ")
 }
 
-func condMessages(conds []cond) []string {
-	var out []string
+// condFacts are the node's other true conditions, each once with its
+// message: Ready and SchedulingDisabled are its Status already.
+func condFacts(conds []cond) []kit.Fact {
+	var out []kit.Fact
 	for _, item := range conds {
-		if item.Message == "" {
+		if item.Type == string(corev1.NodeReady) || item.Type == schedulingDisabled {
 			continue
 		}
-		out = append(out, item.Type+": "+item.Message)
+		out = append(out, kit.Fact{Label: item.Type, Value: orTrue(item.Message), Tone: item.Tone})
 	}
 	return out
+}
+
+func orTrue(message string) string {
+	if message == "" {
+		return "True"
+	}
+	return message
 }
 
 func taintLines(taints []corev1.Taint) []string {

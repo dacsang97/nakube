@@ -28,6 +28,9 @@ const (
 type Page struct {
 	Rows  []Row
 	Total int
+	// Empty is what the list says with no events, as "No events in
+	// default"; "No events" when blank.
+	Empty string
 }
 
 // Row is one event. Message is the full text; the table clips it.

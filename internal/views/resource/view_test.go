@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"math"
 	"slices"
 	"testing"
 
@@ -136,23 +137,27 @@ func drawPods(width int) *ui.Tester {
 }
 
 func TestNarrowTableScrollsSidewaysToLastColumn(t *testing.T) {
-	tt := drawPods(600)
+	// The columns fit their values, so only a pane narrower than their
+	// least widths scrolls.
+	const width = 380
+	tt := drawPods(width)
 	first, ok := tt.Find("Namespace")
 	if !ok || first.X >= 16 {
 		t.Fatalf("first column header at %v ok=%v, want at the left edge", first, ok)
 	}
-	if age, ok := tt.Find("Age"); ok && age.W > 0 {
+	if age, ok := tt.Find("Age"); ok && age.W > 0 && age.X < width {
 		t.Fatalf("last column visible before scrolling: %v", age)
 	}
-	tt.Scroll(300, 100, 2000, 0)
+	tt.Scroll(200, 100, 2000, 0)
 	age, ok := tt.Find("Age")
-	if !ok || age.W == 0 || age.X+age.W > 600 {
+	if !ok || age.W == 0 || age.X+age.W > width {
 		t.Fatalf("last column not visible after scrolling right: %v ok=%v", age, ok)
 	}
-	if ns, _ := tt.Find("Namespace"); ns.W > 0 {
+	if ns, _ := tt.Find("Namespace"); ns.W > 0 && ns.X+ns.W > 0 {
 		t.Fatalf("first column did not scroll away: %v", ns)
 	}
-	if cell, ok := tt.Find("5d"); !ok || cell.X != age.X {
+	// Age is right-aligned, header and value alike.
+	if cell, ok := tt.Find("5d"); !ok || math.Abs(float64(cell.X+cell.W-age.X-age.W)) > 0.5 {
 		t.Fatalf("rows lost sync with header: header %v cell %v", age, cell)
 	}
 }
@@ -180,5 +185,40 @@ func TestEveryActionHasALucideIcon(t *testing.T) {
 		if w, h := icon.Size(); w != 24 || h != 24 {
 			t.Fatalf("action %q icon is %v×%v, want Lucide's 24×24", action, w, h)
 		}
+	}
+}
+
+// A Services list wraps a list of IPs or ports only between its items:
+// no IP or port is broken across lines, "<none>" reads as a dash, and
+// kubectl's "44h" reads as the app's "1d".
+func TestServicesTableBreaksOnlyBetweenItems(t *testing.T) {
+	cols := []string{"Namespace", "Name", "Type", "Cluster-IP", "External-IP", "Port(s)", "Age"}
+	rows := []Row{{Name: "kube-dns", Cells: []string{"kube-system", "kube-dns", "ClusterIP", "10.96.0.10,192.168.194.208", "<none>", "53/UDP,53/TCP,9153/TCP", "44h"}}}
+	sel := 0
+	tt := ui.NewTester(func(c *ui.Context) {
+		Draw(c, c.Theme(), List{Title: "Services", Columns: cols, Rows: rows, Selected: &sel})
+	}, 640, 400)
+	line, ok := tt.Find("kube-dns")
+	if !ok {
+		t.Fatalf("no kube-dns in %v", tt.Texts())
+	}
+	for _, token := range []string{"10.96.0.10,", "192.168.194.208", "53/UDP,", "53/TCP,", "9153/TCP"} {
+		r, ok := tt.Find(token)
+		if !ok {
+			t.Fatalf("no whole %q in %v", token, tt.Texts())
+		}
+		if r.H > line.H+1 {
+			t.Fatalf("%q is %vpx tall, more than a line (%v): broken inside", token, r.H, line.H)
+		}
+	}
+	if !tt.HasText("—") || tt.HasText("<none>") {
+		t.Fatalf("<none> not shown as a dash: %v", tt.Texts())
+	}
+	if !slices.Contains(tt.Texts(), "1d") || tt.HasText("44h") {
+		t.Fatalf("age not in the app's format: %v", tt.Texts())
+	}
+	head, _ := tt.Find("Age")
+	if c, ok := tt.Find("1d"); !ok || math.Abs(float64(c.X+c.W-head.X-head.W)) > 0.5 {
+		t.Fatalf("age %v not right-aligned under its header %v", c, head)
 	}
 }

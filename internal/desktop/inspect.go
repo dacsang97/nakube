@@ -70,7 +70,7 @@ func (a *App) drawNamespaces(c *ui.Context, t *ui.Theme) {
 		keys[i] = row.Key
 	}
 	a.bindList(keys)
-	selection := namespaces.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading)
+	selection := namespaces.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading, a.OpenCreate)
 	if selection.Valid && (selection.Changed || selection.Submitted) {
 		a.openResource(page.Rows[selection.Index].Identity)
 	}
@@ -84,6 +84,7 @@ func (a *App) drawEvents(c *ui.Context, t *ui.Theme) {
 	a.mu.Unlock()
 	a.prepareInspect("events")
 	page := events.Build(items, a.listQuery, a.listSort.Column, a.listSort.Descending, time.Now())
+	page.Empty = a.emptyListText("events")
 	keys := make([]string, len(page.Rows))
 	for i, row := range page.Rows {
 		keys[i] = row.Key

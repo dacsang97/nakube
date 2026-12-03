@@ -2,11 +2,9 @@ package desktop
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/dacsang97/nakube/internal/cluster"
 	kit "github.com/dacsang97/nakube/internal/ui"
@@ -52,9 +50,9 @@ func (a *App) drawPodContainers(c *ui.Context, t *ui.Theme, namespace, name stri
 
 // drawContainerBlock is one container: a status dot and its name, which
 // wraps and is never cut, with Logs and Shell; its usage; then its
-// properties: Status, Image, Ports with Forward…, Environment and Mounts as
+// properties: Status, Image, Ports, Environment and Mounts as
 // disclosures, Requests and Limits. Environment's pencil opens the
-// container's editor under the block (edit), which changes the variables
+// container's editor under that row (edit), which changes the variables
 // through the pod's rollout owner; init marks an init container.
 func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod cluster.Identity, spec corev1.Container, status *corev1.ContainerStatus, usage map[string]cluster.PodUsage, init bool, edit envEdit) {
 	ready := status != nil && status.Ready
@@ -87,7 +85,7 @@ func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod 
 			statusText += ", " + strconv.Itoa(int(status.RestartCount)) + " restarts"
 		}
 		ctrID := cluster.Identity{Kind: "Container", Namespace: pod.Namespace, Name: pod.Name + "/" + spec.Name}
-		env := a.countProp(ctrID, "Environment", "Environmental Variables", envLines(spec.Env, spec.EnvFrom))
+		env := a.countProp(ctrID, "Environment", "Environmental Variable", envLines(spec.Env, spec.EnvFrom))
 		editing := a.expander(ctrID, "Edit environment")
 		env.After = func(c *ui.Context, t *ui.Theme) {
 			was := *editing
@@ -97,26 +95,28 @@ func (a *App) drawContainerBlock(c *ui.Context, t *ui.Theme, d kit.Density, pod 
 				*env.Open = false
 			}
 		}
-		rows := []kit.Prop{
+		kit.Props(c, t, []kit.Prop{
 			{Key: "Status", Value: statusText, Tone: tone},
 			{Key: "Image", Codes: []string{spec.Image}},
 			a.portsProp(pod, spec),
 			env,
+		}, d)
+		// The editor opens right under the Environment row whose pencil
+		// opened it.
+		if *editing && edit.editable {
+			a.drawEnvironmentEditor(c, t, spec, init, edit.target, func() { *editing = false })
+		}
+		kit.Props(c, t, []kit.Prop{
 			mountsProp(spec.VolumeMounts),
 			{Key: "Requests", Value: resourceText(spec.Resources.Requests)},
 			{Key: "Limits", Value: resourceText(spec.Resources.Limits)},
-		}
-		kit.Props(c, t, rows, d)
-		if *editing && edit.editable {
-			a.drawEnvironmentEditor(c, t, spec, init, edit.target)
-		}
+		}, d)
 	})
 }
 
 // portsProp lists a container's ports, a TCP one as a link that forwards
-// it at once, with Forward… for the first at the row's end, as Lens does;
-// Forward… opens its form, for the local port, under Port Forwards. Either
-// forward's state shows there.
+// it at once; the forward's state shows under Port Forwards, whose Forward…
+// asks for the local port.
 func (a *App) portsProp(pod cluster.Identity, spec corev1.Container) kit.Prop {
 	if len(spec.Ports) == 0 {
 		return kit.Prop{Key: "Ports"}
@@ -129,14 +129,7 @@ func (a *App) portsProp(pod cluster.Identity, spec corev1.Container) kit.Prop {
 		return text
 	}
 	lr := listRow{Namespace: pod.Namespace, Name: pod.Name, Identity: mustIdentity("Pod", pod.Namespace, pod.Name)}
-	var first uint16
-	for _, p := range spec.Ports {
-		if remote, ok := forwardablePort(p); ok {
-			first = remote
-			break
-		}
-	}
-	prop := kit.Prop{
+	return kit.Prop{
 		Key: "Ports",
 		Body: func(c *ui.Context, th *ui.Theme) {
 			for _, p := range spec.Ports {
@@ -148,14 +141,6 @@ func (a *App) portsProp(pod cluster.Identity, spec corev1.Container) kit.Prop {
 			}
 		},
 	}
-	if first != 0 {
-		prop.After = func(c *ui.Context, _ *ui.Theme) {
-			if ui.PrimaryButton(c, "Forward…").Label("Forward " + spec.Name).Clicked() {
-				a.beginForwardEdit(a.podForwardKey(lr, first), first, false)
-			}
-		}
-	}
-	return prop
 }
 
 // mountsProp shows each mount's path as code, then where it comes from.
@@ -178,19 +163,18 @@ func mountsProp(mounts []corev1.VolumeMount) kit.Prop {
 	}}
 }
 
-// resourceText is "CPU: 100m, Memory: 128Mi", with dashes for what is not
-// set.
+// resourceText is "CPU: 100 mCPU, Memory: 128.0 Mi", in the app's units
+// (kit.MilliText, kit.ByteText), with dashes for what is not set.
 func resourceText(list corev1.ResourceList) string {
-	q := func(name corev1.ResourceName) string {
-		if v, ok := list[name]; ok {
-			return quantity(v)
-		}
-		return dash
+	cpu, mem := dash, dash
+	if v, ok := list[corev1.ResourceCPU]; ok {
+		cpu = kit.MilliText(v.MilliValue())
 	}
-	return "CPU: " + q(corev1.ResourceCPU) + ", Memory: " + q(corev1.ResourceMemory)
+	if v, ok := list[corev1.ResourceMemory]; ok {
+		mem = kit.ByteText(v.Value())
+	}
+	return "CPU: " + cpu + ", Memory: " + mem
 }
-
-func quantity(v resource.Quantity) string { return strings.TrimSpace(v.String()) }
 
 // containerStatus finds the status that matches the spec name. A container
 // with no reported status is not running yet.

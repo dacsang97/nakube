@@ -36,7 +36,7 @@ func TestPodPanelListsContainers(t *testing.T) {
 	if err := tt.Click("api"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Containers", "Init Containers", "app", "sidecar", "init", "running, ready, 2 restarts", "waiting: CrashLoopBackOff", "completed", "Code nginx:1"} {
+	for _, want := range []string{"Containers", "Init Containers", "app", "sidecar", "init", "running, ready, 2 restarts", "waiting: CrashLoopBackOff", "completed", "nginx:1"} {
 		if !tt.HasText(want) {
 			t.Fatalf("container section missing %q in %v", want, tt.Texts())
 		}

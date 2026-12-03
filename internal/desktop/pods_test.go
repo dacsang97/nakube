@@ -54,7 +54,7 @@ func TestDrawPodsShowsUsageAndFilter(t *testing.T) {
 	a.current = "dev"
 	a.podUsage = map[string]cluster.PodUsage{"shop/web": {CPUMilli: 302, MemoryBytes: 1 << 30}}
 	tt := ui.NewTester(func(c *ui.Context) { a.drawPods(c, c.Theme()) }, 1600, 500)
-	if !tt.HasText("0.302") || !tt.HasText("1GiB") || !tt.HasText("N/A") {
+	if !tt.HasText("302 mCPU") || !tt.HasText("1.0 Gi") || !tt.HasText("N/A") {
 		t.Fatalf("usage not drawn %v", tt.Texts())
 	}
 	a.catalogNamespaces = map[string][]string{"dev": {"ops"}}
@@ -121,7 +121,7 @@ func TestPodDrawerShowsEnvironmentAndDirectAdd(t *testing.T) {
 	}
 	a.forwardLocal, a.forwardRemote = "8080", "80"
 	tt := podDrawer(a, 1600, 3000)
-	for _, want := range []string{"Metrics", "Port Forwards", "Ports", "Start", "4 Environmental Variables", "1 Environmental Variables"} {
+	for _, want := range []string{"Metrics", "Port Forwards", "Ports", "Start", "4 Environmental Variables", "1 Environmental Variable"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %v", want, tt.Texts())
 		}
@@ -333,7 +333,7 @@ func TestStandalonePodEnvironmentIsTruthfullyReadOnly(t *testing.T) {
 	a := podsApp(noUsage)
 	a.pods["shop/web"].Spec.Containers[0].Env = []corev1.EnvVar{{Name: "PLAIN", Value: "visible"}}
 	tt := podDrawer(a, 1600, 3000)
-	if !tt.HasText("1 Environmental Variables") {
+	if !tt.HasText("1 Environmental Variable") {
 		t.Fatalf("missing the read-only environment: %v", tt.Texts())
 	}
 	// The pencil is disabled: a click opens no editor.

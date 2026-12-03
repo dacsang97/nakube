@@ -22,7 +22,7 @@ import (
 // A click on a header sorts by its column; a press on a cell, pinned or
 // not, chooses its row (Cell). The columns are not moved or resized by
 // the user.
-func pinnedBody(c *ui.Context, t *ui.Theme, b Board) (changed, submitted bool) {
+func pinnedBody(c *ui.Context, t *ui.Theme, b Board) (changed, submitted, search bool) {
 	var selected *int
 	if b.State != nil {
 		selected = b.State.Selected
@@ -77,11 +77,6 @@ func pinnedBody(c *ui.Context, t *ui.Theme, b Board) (changed, submitted bool) {
 			// take the same face, as they take the chosen row's accent.
 			hover := line.Hovered()
 			line.Children(func() {
-				ui.Box(c).Width(pinW).Shrink(0)
-				for _, i := range rest {
-					pick := bodyCell(c, b, selected, row, i)
-					changed, submitted = changed || pick.Changed, submitted || pick.Activated
-				}
 				face := CardFace(t)
 				switch {
 				case on:
@@ -89,6 +84,10 @@ func pinnedBody(c *ui.Context, t *ui.Theme, b Board) (changed, submitted bool) {
 				case hover:
 					face = t.SurfaceHover
 				}
+				// The pinned cells come first in the row, as on screen: a
+				// row is named by its cells' text in the order they are
+				// built, and the strip, absolute, paints and takes the
+				// pointer above the others wherever it is built.
 				if len(pinned) > 0 {
 					pinnedStrip(c, t, x, x > 0, pinW, face, func() {
 						for _, i := range pinned {
@@ -97,13 +96,19 @@ func pinnedBody(c *ui.Context, t *ui.Theme, b Board) (changed, submitted bool) {
 						}
 					})
 				}
+				ui.Box(c).Width(pinW).Shrink(0)
+				for _, i := range rest {
+					pick := bodyCell(c, b, selected, row, i)
+					changed, submitted = changed || pick.Changed, submitted || pick.Activated
+				}
 			})
 		}).Grow(1).MinWidth(0).RowWidth(pinW + restW).TrackScroll(scroll)
 		head.ScrollWith(list)
 		changed = changed || list.Changed()
 		submitted = submitted || list.Submitted()
+		search = tableKeys(list, b.focus, len(pinned))
 	})
-	return changed, submitted
+	return changed, submitted, search
 }
 
 // flexMin is the least width of a column sharing the room, as the

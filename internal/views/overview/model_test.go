@@ -33,7 +33,7 @@ func TestFromCountsPhasesAndKeepsPhoneText(t *testing.T) {
 	if s.NodesText() != "1/2" || s.PodsText() != "1/4" || s.WarningsText() != "2" {
 		t.Fatalf("nodes %s pods %s warnings %s", s.NodesText(), s.PodsText(), s.WarningsText())
 	}
-	if s.CPU != "500m" || s.Memory != "256.0 Mi" || !s.MetricsOK {
+	if s.CPU != "500 mCPU" || s.Memory != "256.0 Mi" || !s.MetricsOK {
 		t.Fatalf("phone text %+v", s)
 	}
 	if len(s.NotReady) != 1 || s.NotReady[0] != "b" {

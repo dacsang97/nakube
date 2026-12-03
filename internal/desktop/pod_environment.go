@@ -101,7 +101,7 @@ func (a *App) envEditButton(c *ui.Context, t *ui.Theme, container string, edit e
 // variables with edit and remove, and add, saved to the rollout owner. A
 // change's completion writes the editor's state from its goroutine, so the
 // editor draws under a.mu; nothing it calls takes the lock.
-func (a *App) drawEnvironmentEditor(c *ui.Context, t *ui.Theme, container corev1.Container, init bool, target cluster.Identity) {
+func (a *App) drawEnvironmentEditor(c *ui.Context, t *ui.Theme, container corev1.Container, init bool, target cluster.Identity, onClose func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ui.Column(c).Gap(8).MinWidth(0).Label("Environment editor of " + container.Name).Children(func() {
@@ -117,11 +117,13 @@ func (a *App) drawEnvironmentEditor(c *ui.Context, t *ui.Theme, container corev1
 		if a.podEnvErr != "" && (a.podEnvContainer == "" || a.podEnvContainer == container.Name && a.podEnvInit == init) {
 			ui.Text(c, "Environment change failed: "+a.podEnvErr).FontSize(12).TextColor(t.Danger).Wrap()
 		}
-		a.drawContainerEnvironment(c, t, container, init, target)
+		a.drawContainerEnvironment(c, t, container, init, target, onClose)
 	})
 }
 
-func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container corev1.Container, init bool, target cluster.Identity) {
+// drawContainerEnvironment is the editor's card; onClose, its ×, closes the
+// editor.
+func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container corev1.Container, init bool, target cluster.Identity, onClose func()) {
 	kind := "App"
 	if init {
 		kind = "Init"
@@ -146,6 +148,12 @@ func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container cor
 					a.podEnvContainer, a.podEnvInit = container.Name, init
 					a.podEnvName, a.podEnvValue, a.podEnvEditing, a.podEnvErr = "", "", "", ""
 				}
+			}
+			if panelHeaderButton(c, t, "Close environment editor of "+container.Name, lucide.X, false).Clicked() {
+				if active {
+					a.podEnvContainer, a.podEnvEditing, a.podEnvErr = "", "", ""
+				}
+				onClose()
 			}
 		})
 		ui.Column(c).Gap(0).Padding(0, 8, 8, 8).Children(func() {

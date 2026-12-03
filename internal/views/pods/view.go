@@ -29,7 +29,10 @@ const (
 // toolbar controls, as the namespace selector; onCreate, when non-nil, shows
 // "+ Create".
 func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, state *ui.ListState, loading bool, now time.Time, onOpen func(row int, kind, namespace, name string), onCreate func()) kit.Selection {
-	empty := "None"
+	empty := page.Empty
+	if empty == "" {
+		empty = "No pods"
+	}
 	if page.Total > 0 && len(page.Rows) == 0 {
 		empty = "No matches"
 	}
@@ -42,7 +45,7 @@ func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, st
 		Tools:    tools,
 		OnCreate: onCreate,
 		Hint:     "Search pods",
-		Columns:  columns(),
+		Columns:  columns(c, t, page),
 		Rows:     len(page.Rows),
 		State:    state,
 		Cell: func(c *ui.Context, row, col int) {
@@ -55,21 +58,42 @@ func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, st
 	})
 }
 
-func columns() []kit.Column {
+// columns are the Pods table's. The pinned Name column is as wide as the
+// longest name shown, between nameMin and nameMax, so names are not cut
+// where there is room for them.
+func columns(c *ui.Context, t *ui.Theme, page Page) []kit.Column {
+	longest := ""
+	for _, row := range page.Rows {
+		if len(row.Name) > len(longest) {
+			longest = row.Name
+		}
+	}
+	w, _ := c.MeasureText(0, ui.Span{Text: longest, Size: t.FontSize})
+	name := min(max(w+2*cellPad+2, nameMin), nameMax)
 	return []kit.Column{
-		{ID: ColName, Title: "Name", Width: 220, Sortable: true, Pinned: true},
+		{ID: ColName, Title: "Name", Width: name, Sortable: true, Pinned: true},
 		{ID: ColNamespace, Title: "Namespace", Width: 120, Sortable: true},
 		{ID: ColContainers, Title: "Containers", Width: 96},
-		{ID: ColCPU, Title: "CPU", Width: 72, Align: ui.End, Sortable: true},
+		{ID: ColCPU, Title: "CPU", Width: 84, Align: ui.End, Sortable: true},
 		{ID: ColMemory, Title: "Memory", Width: 84, Align: ui.End, Sortable: true},
-		{ID: ColRestarts, Title: "Restarts", Width: 96, Align: ui.End, Sortable: true},
+		{ID: ColRestarts, Title: "Restarts", Width: 84, Align: ui.End, Sortable: true},
 		{ID: ColOwner, Title: "Controlled By", Width: 110, Sortable: true},
-		{ID: ColNode, Title: "Node", Width: 160, Sortable: true},
-		{ID: ColQoS, Title: "QoS", Width: 90, Sortable: true},
+		{ID: ColNode, Title: "Node", MinWidth: 120, Sortable: true},
+		{ID: ColQoS, Title: "QoS", Width: 96, Sortable: true},
 		{ID: ColAge, Title: "Age", Width: 56, Align: ui.End, Sortable: true},
 		{ID: ColStatus, Title: "Status", Width: 120, Sortable: true},
 	}
 }
+
+// Name column bounds, and a cell's padding on each side.
+const (
+	nameMin float32 = 220
+	nameMax float32 = 400
+	cellPad float32 = 10
+	// linkOverflow is how far a link's hit area reaches past the row,
+	// above and below.
+	linkOverflow = 9
+)
 
 func cell(c *ui.Context, t *ui.Theme, row Row, col int, on bool, now time.Time, onOpen func(kind, namespace, name string)) {
 	switch col {
@@ -80,9 +104,9 @@ func cell(c *ui.Context, t *ui.Theme, row Row, col int, on bool, now time.Time, 
 	case colContainers:
 		containerDots(c, t, row.Dots)
 	case colCPU:
-		usage(c, t, row.Known, CPU(row.CPU), on)
+		usage(c, t, row.Known, kit.CPUText(row.CPU), on)
 	case colMemory:
-		usage(c, t, row.Known, Memory(row.Mem), on)
+		usage(c, t, row.Known, kit.ByteText(int64(row.Mem)), on)
 	case colRestarts:
 		tone := kit.ToneNone
 		if row.Restarts > 0 {
@@ -151,7 +175,9 @@ func link(c *ui.Context, t *ui.Theme, text, tip string, linked, on bool, open fu
 		kit.Line(c, t, text, kit.ToneNone, on)
 		return
 	}
-	e := ui.ButtonBase(c).Role(ui.RoleButton).Grow(1).Shrink(1).MinWidth(40).MinHeight(40).
+	// The hit area stays 40px tall for an easy press, but a negative
+	// margin lets it overflow the row, which keeps the table's 34px rows.
+	e := ui.ButtonBase(c).Role(ui.RoleButton).Grow(1).Shrink(1).MinWidth(40).MinHeight(40).Margin(-linkOverflow, 0).
 		Justify(ui.Start).Padding(1).Radius(4).Border(1, ui.Transparent).Tooltip(tip).Label("Open " + tip)
 	color := t.Accent
 	if on {

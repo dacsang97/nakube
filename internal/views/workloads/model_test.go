@@ -60,3 +60,24 @@ func TestDeploymentFailureConditionWinsOverReplicaCount(t *testing.T) {
 		t.Fatalf("page = %+v", page)
 	}
 }
+
+// A pod's READY is kubectl's, its ready containers of all of them; the
+// summary still counts it as one pod.
+func TestPodReadyCountsContainers(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}, {Name: "proxy"}}},
+		Status: corev1.PodStatus{
+			Phase:             corev1.PodRunning,
+			Conditions:        []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: true}, {Name: "proxy", Ready: true}},
+		},
+	}
+	page := Build([]runtime.Object{pod}, "", 0, "", false)
+	if got := page.Rows[0].ReadyText(); got != "2/2" {
+		t.Fatalf("pod READY = %q, want kubectl's 2/2", got)
+	}
+	if page.Ready != 1 || page.Desired != 1 {
+		t.Fatalf("summary readiness = %d/%d, want 1/1 pod", page.Ready, page.Desired)
+	}
+}

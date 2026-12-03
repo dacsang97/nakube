@@ -205,6 +205,24 @@ func (a *App) navRow(screen string, id cluster.Identity) (row listRow, cols []st
 	return listRow{Namespace: id.Namespace, Name: id.Name, Identity: id}, nil, false
 }
 
+// kindIcon is the icon of the screen that lists kind, as its sidebar item
+// and tab show it.
+func kindIcon(kind string) *ui.SVG {
+	switch kind {
+	case "Node":
+		return IconFor("nodes")
+	case "Namespace":
+		return IconFor("namespaces")
+	case "Event":
+		return IconFor("events")
+	case "Release":
+		return IconFor("helm")
+	case "Forward":
+		return IconFor("port-forwards")
+	}
+	return IconFor(kindScreen(kind))
+}
+
 // drawResourceDrawer draws the front tab's drawer beside screen's list.
 func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 	id, ok := a.navTop()
@@ -222,13 +240,23 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 	row, cols, found := a.navRow(screen, id)
 	width := a.detailPanelWidth(c)
 	d := detailDensity(width)
-	rightPanel(c, t, "Resource details", width).Children(func() {
+	panel := rightPanel(c, t, "Resource details", width)
+	panel.Children(func() {
 		ui.Row(c).Shrink(0).MinHeight(sideTitleH).Padding(4, 8, 4, 8).Gap(4).AlignItems(ui.Center).Wrap().Background(tabInactive(t)).Label("Detail header").Children(func() {
-			ui.Row(c).Grow(1).MinWidth(120).Gap(4).AlignItems(ui.Center).Children(func() {
+			// The title keeps the width of its whole text (up to the
+			// header's); where the actions do not fit beside it they wrap
+			// to a line of their own.
+			title := navTitle(id)
+			need := titleWidth(c, title)
+			if depth > 1 {
+				need += 30
+			}
+			titleRow := ui.Row(c).Grow(1).MinWidth(min(need, width-16)).Gap(4).AlignItems(ui.Center)
+			titleRow.Children(func() {
 				if depth > 1 && panelHeaderButton(c, t, "Back", lucide.ChevronLeft, false).Clicked() {
 					a.navBack()
 				}
-				a.copyTitle(c, t, navTitle(id), id.Name, "drawer\x00"+navTitle(id)+"\x00"+id.Namespace)
+				a.copyTitle(c, t, titleRow, kindIcon(id.Kind), title, id.Name, "drawer\x00"+title+"\x00"+id.Namespace)
 			})
 			// The object's actions in their groups (resource.ActionBar), then
 			// Close at the far right.
@@ -360,11 +388,45 @@ func (a *App) drawDetailPage(c *ui.Context, t *ui.Theme, id cluster.Identity, ro
 			kit.Heading(c, t, "Tolerations")
 			kit.Codes(c, t, lines)
 		}
-	case "Node", "Namespace", "Event":
+	case "Namespace":
+		detail, ok := a.inspectDetail(id, now)
+		a.mu.Lock()
+		ns := a.namespaces[id.Name]
+		var props []kit.Prop
+		if ns != nil {
+			props = a.metaProps(ns, now)
+		}
+		a.mu.Unlock()
+		if !ok || ns == nil {
+			a.drawMissing(c, t, id, nil, d)
+			break
+		}
+		// Created, Name, Labels and Annotations as every object's, then the
+		// namespace's Status; Created stands for the list's Age.
+		for _, f := range detail.Facts {
+			if f.Label != "Age" {
+				props = append(props, kit.Prop{Key: f.Label, Value: f.Value, Tone: f.Tone})
+			}
+		}
+		kit.Heading(c, t, "Properties")
+		kit.Props(c, t, props, d)
+		if fin := ns.Spec.Finalizers; len(fin) > 0 {
+			lines := make([]string, len(fin))
+			for i, f := range fin {
+				lines[i] = string(f)
+			}
+			kit.Heading(c, t, "Finalizers")
+			kit.Codes(c, t, lines)
+		}
+		a.drawPodsSection(c, t, id)
+	case "Node", "Event":
 		detail, ok := a.inspectDetail(id, now)
 		if !ok {
 			a.drawMissing(c, t, id, nil, d)
 			break
+		}
+		if id.Kind == "Node" {
+			a.drawNodeMetrics(c, t, id.Name)
 		}
 		kit.Heading(c, t, "Properties")
 		kit.DetailBody(c, t, detail, nil, d)
@@ -484,12 +546,21 @@ func mapItems(m map[string]string) []string {
 	return out
 }
 
-// countProp is a disclosure row of items: "8 Labels", or "None".
+// countProp is a disclosure row of items counted by noun: "1 Label",
+// "8 Labels", or "None".
 func (a *App) countProp(id cluster.Identity, key, noun string, items []string) kit.Prop {
 	if len(items) == 0 {
 		return kit.Prop{Key: key, Value: "None", Tone: kit.ToneMuted}
 	}
-	return kit.Prop{Key: key, Value: strconv.Itoa(len(items)) + " " + noun, Items: items, Open: a.expander(id, key)}
+	return kit.Prop{Key: key, Value: plural(len(items), noun), Items: items, Open: a.expander(id, key)}
+}
+
+// plural counts noun: "1 Label", "2 Labels".
+func plural(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return strconv.Itoa(n) + " " + noun
 }
 
 // linkProp is a row whose value opens an object, after plain text.
@@ -517,8 +588,8 @@ func (a *App) metaProps(obj metav1.Object, now time.Time) []kit.Prop {
 		props = append(props, a.linkProp("Namespace", "", mustIdentity("Namespace", "", ns)))
 	}
 	props = append(props,
-		a.countProp(id, "Labels", "Labels", mapItems(obj.GetLabels())),
-		a.countProp(id, "Annotations", "Annotations", mapItems(obj.GetAnnotations())),
+		a.countProp(id, "Labels", "Label", mapItems(obj.GetLabels())),
+		a.countProp(id, "Annotations", "Annotation", mapItems(obj.GetAnnotations())),
 	)
 	if ref := metav1.GetControllerOfNoCopy(obj); ref != nil {
 		props = append(props, a.linkProp("Controlled By", ref.Kind, mustIdentity(ref.Kind, obj.GetNamespace(), ref.Name)))
@@ -562,8 +633,8 @@ func (a *App) podProps(pod *corev1.Pod, now time.Time) []kit.Prop {
 		{Key: "Created", Value: createdText(pod.CreationTimestamp.Time, now)},
 		{Key: "Name", Value: pod.Name},
 		a.linkProp("Namespace", "", mustIdentity("Namespace", "", pod.Namespace)),
-		a.countProp(id, "Labels", "Labels", mapItems(pod.Labels)),
-		a.countProp(id, "Annotations", "Annotations", mapItems(pod.Annotations)),
+		a.countProp(id, "Labels", "Label", mapItems(pod.Labels)),
+		a.countProp(id, "Annotations", "Annotation", mapItems(pod.Annotations)),
 	}
 	if ref := metav1.GetControllerOfNoCopy(pod); ref != nil {
 		props = append(props, a.linkProp("Controlled By", ref.Kind, mustIdentity(ref.Kind, pod.Namespace, ref.Name)))
@@ -636,8 +707,14 @@ func (a *App) metaLocked(id cluster.Identity) metav1.Object {
 		}
 		return nil
 	}
-	if a.detailKey == detailKeyOf(id) && a.detailObject != nil {
+	if a.detailKey != detailKeyOf(id) {
+		return nil
+	}
+	switch {
+	case a.detailObject != nil:
 		return a.detailObject
+	case a.detailConfig != nil:
+		return &a.detailConfig.Meta
 	}
 	return nil
 }

@@ -37,7 +37,7 @@ func TestDrawColumnsAndValues(t *testing.T) {
 	tt, _ := drawn(t, page, func(string, string, string) {})
 	for _, want := range []string{
 		"Name", "Namespace", "Containers", "CPU", "Memory", "Restarts", "Controlled By", "Node", "QoS", "Age", "Status",
-		"0.302", "1.5GiB", "N/A", "ReplicaSet", "node-a", "Burstable", "Completed", "Running",
+		"302 mCPU", "1.5 Gi", "N/A", "ReplicaSet", "node-a", "Burstable", "Completed", "Running",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %v", want, tt.Texts())
@@ -96,8 +96,9 @@ func TestPodLinksKeyboardAndHitArea(t *testing.T) {
 		t.Fatalf("keyboard node navigation: %v", opened)
 	}
 	for _, label := range []string{"Open ReplicaSet web-1", "Open node-a"} {
+		// The hit area fills the compact row's height (the row stays 34px).
 		r, ok := tt.Find(label)
-		if !ok || r.W < 40 || r.H < 40 {
+		if !ok || r.W < 40 || r.H < 32 {
 			t.Fatalf("%s hit area: %+v, found=%v", label, r, ok)
 		}
 		// Clicking near the edge, away from the text, still activates.
@@ -129,4 +130,48 @@ func TestContainerIndicatorsWrapWithoutHidingFailures(t *testing.T) {
 			t.Fatalf("failure indicator hidden at width %d: first=%+v last=%+v found=%v", width, first, last, ok)
 		}
 	}
+}
+
+// The Pods table keeps 34px rows though its links' hit areas are 40px,
+// right-aligns its numbers under their headers, and shows a 25-character
+// name whole at 1568 wide.
+func TestPodsTableCompactRowsRightNumbersWholeNames(t *testing.T) {
+	const long = "demo-web-5d46f8b9c7-x2k4p"
+	yes := true
+	owned := func(p *corev1.Pod) {
+		p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "demo-web-5d46f8b9c7", Controller: &yes}}
+	}
+	items := []*corev1.Pod{pod(long, owned), pod("db-0", owned)}
+	usage := map[string]cluster.PodUsage{"shop/" + long: {CPUMilli: 302, MemoryBytes: 64 << 20}}
+	page := Build(items, usage, "", "", false)
+	query, row := "", -1
+	tt := ui.NewTester(func(c *ui.Context) {
+		Draw(c, c.Theme(), page, nil, &query, &ui.ListState{Selected: &row}, false, t0, func(int, string, string, string) {}, nil)
+	}, 1568, 600)
+
+	first, second := mustRect(t, tt, "db-0"), mustRect(t, tt, long)
+	if h := second.Y - first.Y; h < 32 || h > 36 {
+		t.Fatalf("rows are %vpx apart, want 34±2", h)
+	}
+	for _, pair := range [][2]string{{"CPU", "302 mCPU"}, {"Memory", "64.0 Mi"}, {"Restarts", "0"}, {"Age", "0s"}} {
+		head, cell := mustRect(t, tt, pair[0]), mustRect(t, tt, pair[1])
+		if d := (head.X + head.W) - (cell.X + cell.W); d < -0.5 || d > 0.5 {
+			t.Errorf("%s: value %q ends at %v, header at %v: not right-aligned", pair[0], pair[1], cell.X+cell.W, head.X+head.W)
+		}
+	}
+	lone := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Children(func() { ui.Text(c, long).SingleLine().Label("measure") })
+	}, 1000, 100)
+	if want := mustRect(t, lone, "measure").W; second.W+0.5 < want {
+		t.Fatalf("name is %vpx wide, its text needs %v: cut", second.W, want)
+	}
+}
+
+func mustRect(t *testing.T, tt *ui.Tester, s string) ui.Rect {
+	t.Helper()
+	r, ok := tt.Find(s)
+	if !ok {
+		t.Fatalf("no %q in %v", s, tt.Texts())
+	}
+	return r
 }
