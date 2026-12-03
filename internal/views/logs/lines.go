@@ -8,8 +8,29 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// podWidth is the pod column's width, the table's before it.
-const podWidth = 140
+// podWidth is the pod column's width: room for a fan-out's distinguishing
+// pod suffix and container (SourceLabel keeps the tail of a long source).
+const podWidth = 220
+
+// timeWidth is the time column's width, "15:04:05".
+const timeWidth = 64
+
+// sourceRunes is how much of a source the pod column shows before
+// SourceLabel cuts its head: what fits podWidth at the body font (about
+// 8px a character), so the column never cuts the tail as well.
+const sourceRunes = 24
+
+// SourceLabel is what the pod column shows of source ("pod/container"):
+// all of it when short, else its tail behind "…". Pods of one workload
+// share their head ("demo-web-5d46484d7c-") and differ at the end, so the
+// tail is what tells them apart.
+func SourceLabel(source string) string {
+	runes := []rune(source)
+	if len(runes) <= sourceRunes {
+		return source
+	}
+	return "…" + string(runes[len(runes)-sourceRunes+1:])
+}
 
 // builtLine is a line the list built this frame: its row and the ID of
 // the paragraph showing its text.
@@ -28,12 +49,20 @@ type builtLine struct {
 // the selection away, and goes back to the newest line once it is gone.
 func drawLines(c *ui.Context, t *ui.Theme, page Page) {
 	lines := page.Lines
-	ui.Row(c).Gap(16).Padding(0, 10).Shrink(0).Children(func() {
-		ui.Text(c, "Pod").FontWeight(600).TextColor(t.TextMuted).Width(podWidth).Shrink(0)
+	// The header is opaque, so lines scrolled under it do not show through.
+	ui.Row(c).Gap(16).Padding(0, 10).Shrink(0).Background(t.Surface).Label("Log columns").Children(func() {
+		if page.ShowTime {
+			ui.Text(c, "Time").FontWeight(600).TextColor(t.TextMuted).Width(timeWidth).Shrink(0)
+		}
+		if page.ShowPod {
+			ui.Text(c, "Pod").FontWeight(600).TextColor(t.TextMuted).Width(podWidth).Shrink(0)
+		}
 		ui.Text(c, "Line").FontWeight(600).TextColor(t.TextMuted)
 	})
 	ui.Divider(c)
-	region := ui.Column(c).Grow(1).MinHeight(0).FillWidth()
+	// Clip keeps a line scrolled half out of view from drawing over the
+	// column header.
+	region := ui.Column(c).Grow(1).MinHeight(0).FillWidth().Clip()
 	hold := ui.Local(region, "hold", func() followHold { return followHold{} })
 	region.Children(func() {
 		// FollowEnd keeps the newest line in view as lines come while
@@ -48,8 +77,19 @@ func drawLines(c *ui.Context, t *ui.Theme, page Page) {
 		list := ui.List(c, page.List, len(lines), func(row int) {
 			line := lines[row]
 			ui.Row(c).Gap(16).Padding(3, 10).AlignItems(ui.Start).Children(func() {
-				ui.Text(c, line.Pod).TextColor(line.Color).Width(podWidth).Shrink(0).SingleLine().Unselectable()
-				id := ui.Text(c, line.Text).TextColor(line.Color).Grow(1).MinWidth(0).ID()
+				// The time and pod columns label the line and stay out of
+				// the selection and the copied text.
+				if page.ShowTime {
+					ui.Text(c, line.Time).FontSize(12).TextColor(t.TextMuted).Width(timeWidth).Shrink(0).SingleLine().Unselectable()
+				}
+				if page.ShowPod {
+					label := line.Label
+					if label == "" {
+						label = SourceLabel(line.Pod)
+					}
+					ui.Text(c, label).TextColor(line.Color).Width(podWidth).Shrink(0).SingleLine().Unselectable().Tooltip(line.Pod)
+				}
+				id := ui.Text(c, line.Text).Grow(1).MinWidth(0).ID()
 				built = append(built, builtLine{row: row, id: id})
 			})
 		}).Grow(1).FillWidth().Selectable()

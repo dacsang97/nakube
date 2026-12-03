@@ -21,11 +21,13 @@ func logsTester(a *App) *ui.Tester {
 	}, 1200, 600)
 }
 
+// waitErr waits for the front logs tab's stream error (a session with no
+// context fails a stream fast) and returns it.
 func waitErr(t *testing.T, a *App) string {
 	t.Helper()
 	for range 300 {
 		a.mu.Lock()
-		e := a.errText
+		e := a.logErr
 		a.mu.Unlock()
 		if e != "" {
 			return e
@@ -49,7 +51,7 @@ func TestLogOptionChangeRestartsStreamAndKeepsTab(t *testing.T) {
 	waitErr(t, a) // a session with no context fails the stream fast
 	a.mu.Lock()
 	gen := a.logGen
-	a.errText = ""
+	a.logErr = ""
 	a.mu.Unlock()
 
 	tt := logsTester(a)
@@ -135,7 +137,7 @@ func TestMultiContainerPodStreamsDefaultContainer(t *testing.T) {
 	}
 	waitErr(t, a) // a session with no context fails the stream fast
 	tt := logsTester(a)
-	if !tt.HasText("● sidecar") {
+	if !tt.HasText("Container: sidecar") {
 		t.Fatalf("chooser does not mark the default container: %v", tt.Texts())
 	}
 	if err := tt.Click("app"); err != nil {
@@ -167,7 +169,7 @@ func TestSingleContainerPodStreamsAtOnce(t *testing.T) {
 	waitErr(t, a) // the stream started and failed fast
 }
 
-func TestFanoutLogsPersistSelectorAndHidePodOptions(t *testing.T) {
+func TestFanoutLogsPersistSelectorAndOfferOptions(t *testing.T) {
 	a := isolatedApp(t)
 	a.OpenFanoutLogs("shop", "app=web", "deploy/web")
 	a.mu.Lock()
@@ -178,11 +180,21 @@ func TestFanoutLogsPersistSelectorAndHidePodOptions(t *testing.T) {
 	}
 	waitErr(t, a)
 	tt := logsTester(a)
-	if tt.HasText("Previous off") || tt.HasText("Timestamps off") {
-		t.Fatalf("fan-out offers per-container options: %v", tt.Texts())
+	// A fan-out takes the stream options too; they apply to every
+	// container's request.
+	for _, want := range []string{"Previous off", "Timestamps off", "Since", "Copy all"} {
+		if !tt.HasText(want) {
+			t.Fatalf("fan-out lacks %q: %v", want, tt.Texts())
+		}
 	}
-	if !tt.HasText("Copy all") {
-		t.Fatalf("no Copy all: %v", tt.Texts())
+	if err := tt.Click("Timestamps off"); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	stamps, sel := a.logTimestamps, a.logSelector
+	a.mu.Unlock()
+	if !stamps || sel != "app=web" {
+		t.Fatalf("timestamps=%v selector=%q after the toggle", stamps, sel)
 	}
 	// The selector survives a tab round trip.
 	a.stash()
@@ -208,18 +220,23 @@ func TestLogsCopyAllAndText(t *testing.T) {
 	if got := tt.Clipboard(); got != "one\ntwo\n" {
 		t.Fatalf("clipboard = %q", got)
 	}
-	if got := logText([]LogLine{{Pod: "p/c", Text: "x"}}, true); got != "[p/c] x\n" {
+	if got := logText([]LogLine{{Pod: "p", Container: "c", Text: "x"}}, true); got != "[p/c] x\n" {
 		t.Fatalf("fan-out text = %q", got)
 	}
 }
 
-func TestSaveLogsWritesFile(t *testing.T) {
+// TestSaveLogsNoticeIsNotAnError pins that a save's success is the logs
+// tab's notice, never the window's red error line.
+func TestSaveLogsNoticeIsNotAnError(t *testing.T) {
 	a := isolatedApp(t)
-	a.saveLogs("shop/web 0", "line\n")
+	a.openLogs("shop", "web-0", "app")
+	waitErr(t, a)
+	owner := a.activeTab()
+	a.saveLogs(owner, "shop/web 0", "line\n")
 	msg := ""
 	for range 300 {
 		a.mu.Lock()
-		msg = a.errText
+		msg = a.logNotice
 		a.mu.Unlock()
 		if strings.HasPrefix(msg, "Saved logs to ") {
 			break
@@ -228,10 +245,20 @@ func TestSaveLogsWritesFile(t *testing.T) {
 	}
 	path := strings.TrimPrefix(msg, "Saved logs to ")
 	if path == msg || !strings.HasPrefix(filepath.Base(path), "shop_web_0-") || !strings.HasSuffix(path, ".log") {
-		t.Fatalf("message = %q", msg)
+		t.Fatalf("notice = %q", msg)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "line\n" {
 		t.Fatalf("saved file = %q, %v", data, err)
+	}
+	a.mu.Lock()
+	global := a.errText
+	a.mu.Unlock()
+	if strings.Contains(global, "Saved logs") {
+		t.Fatalf("save reported through the error line: %q", global)
+	}
+	tt := logsTester(a)
+	if !tt.HasText(msg) {
+		t.Fatalf("logs tab does not show the notice: %v", tt.Texts())
 	}
 }

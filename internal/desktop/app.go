@@ -93,16 +93,23 @@ type App struct {
 	// Cancel before it closes, "" when none does.
 	closePrompt string
 
-	mode            string
-	row             int
-	logLines        []LogLine
-	logFilter       string
-	logFollow       bool
-	logPod          string
-	logGen          int
-	logLoading      bool
-	logCancel       context.CancelFunc
-	logList         *ui.ListState
+	mode       string
+	row        int
+	logLines   []LogLine
+	logFilter  string
+	logFollow  bool
+	logPod     string
+	logGen     int
+	logLoading bool
+	logCancel  context.CancelFunc
+	logList    *ui.ListState
+	// logErr is the front logs tab's stream failure, shown in that tab
+	// only (errText is for failures of the whole window). logNotice is a
+	// passing confirmation there ("Copied 12 lines"); logNoticeAt is when
+	// it first drew, zero until then.
+	logErr          string
+	logNotice       string
+	logNoticeAt     time.Time
 	execTerm        *terminal.Terminal
 	execConn        io.Closer
 	execErr         string

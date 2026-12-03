@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -22,19 +23,22 @@ type tabBody struct {
 	row             int
 	detailPanelOpen bool
 
-	mode       string
-	logLines   []LogLine
-	logFilter  string
-	logFollow  bool
-	logPod     string
-	logGen     int
-	logLoading bool
-	logCancel  context.CancelFunc
-	logList    *ui.ListState
-	execTerm   *terminal.Terminal
-	execConn   io.Closer
-	execErr    string
-	yaml       *yamlScreen
+	mode        string
+	logLines    []LogLine
+	logFilter   string
+	logFollow   bool
+	logPod      string
+	logGen      int
+	logLoading  bool
+	logCancel   context.CancelFunc
+	logList     *ui.ListState
+	logErr      string
+	logNotice   string
+	logNoticeAt time.Time
+	execTerm    *terminal.Terminal
+	execConn    io.Closer
+	execErr     string
+	yaml        *yamlScreen
 
 	execNamespace string
 	execPod       string
@@ -246,6 +250,9 @@ func saveInto(a *App, b *tabBody) {
 	b.logLoading = a.logLoading
 	b.logCancel = a.logCancel
 	b.logList = a.logList
+	b.logErr = a.logErr
+	b.logNotice = a.logNotice
+	b.logNoticeAt = a.logNoticeAt
 	b.execTerm = a.execTerm
 	b.execConn = a.execConn
 	b.execErr = a.execErr
@@ -348,6 +355,9 @@ func loadFrom(a *App, b *tabBody) {
 	a.logLoading = b.logLoading
 	a.logCancel = b.logCancel
 	a.logList = b.logList
+	a.logErr = b.logErr
+	a.logNotice = b.logNotice
+	a.logNoticeAt = b.logNoticeAt
 	a.execTerm = b.execTerm
 	a.execConn = b.execConn
 	a.execErr = b.execErr

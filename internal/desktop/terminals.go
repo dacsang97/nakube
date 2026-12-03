@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +33,9 @@ type logTarget struct {
 	since                               int64
 }
 
+// logNoticeFor is how long a logs tab's notice shows.
+const logNoticeFor = 3 * time.Second
+
 func (a *App) drawLogs(c *ui.Context, t *ui.Theme) {
 	a.mu.Lock()
 	all := a.logLines
@@ -39,59 +44,200 @@ func (a *App) drawLogs(c *ui.Context, t *ui.Theme) {
 	loading := a.logLoading
 	list := a.logList
 	tgt := a.logTargetLocked()
+	streamErr := a.logErr
+	notice := a.logNotice
+	if notice != "" {
+		now := c.Now()
+		if a.logNoticeAt.IsZero() {
+			a.logNoticeAt = now
+			c.After(logNoticeFor)
+		} else if now.Sub(a.logNoticeAt) >= logNoticeFor {
+			a.logNotice, a.logNoticeAt, notice = "", time.Time{}, ""
+		}
+	}
 	a.mu.Unlock()
+	fanout := tgt.selector != ""
 	var containers []string
-	if tgt.selector == "" {
+	if fanout {
+		containers = seenContainers(all)
+		if tgt.container != "" {
+			all = linesOf(all, tgt.container)
+		}
+	} else {
 		containers = a.containerNames(tgt.namespace, tgt.pod)
 	}
-
 	shown, err := FilterLines(all, filter)
 	lines := make([]logs.Line, len(shown))
 	for i, line := range shown {
-		lines[i] = logs.Line{Pod: line.Pod, Text: line.Text, Color: PodColor(line.Pod)}
+		source := lineSource(line)
+		lines[i] = logs.Line{Pod: source, Label: logs.SourceLabel(source), Color: PodColor(line.Pod), Time: clockTime(line.Time), Text: line.Text}
 	}
 	previous, stamps := tgt.previous, tgt.timestamps
 	page := logs.Page{
-		Pod:     title,
-		Filter:  &a.logFilter,
-		Follow:  &a.logFollow,
-		Invalid: err != nil,
-		Loading: loading,
-		Lines:   lines,
-		List:    list,
-		OnBack:  a.backFromOverlay,
+		Pod:      title,
+		Filter:   &a.logFilter,
+		Follow:   &a.logFollow,
+		Invalid:  err != nil,
+		Loading:  loading,
+		Lines:    lines,
+		List:     list,
+		OnBack:   a.backFromOverlay,
+		ShowPod:  fanout,
+		ShowTime: stamps,
+		Err:      streamErr,
+		Notice:   notice,
+		// Copy all copies what the filter shows, with the sources of a
+		// fan-out, so the clipboard matches the view.
 		OnCopyAll: func() {
-			c.WriteClipboard(logText(all, tgt.selector != ""))
+			c.WriteClipboard(logText(shown, fanout))
+			a.noteLog(a.activeTab(), "Copied "+lineCount(len(shown)))
 		},
-		OnSave: func() { a.saveLogs(title, logText(all, tgt.selector != "")) },
+		OnSave:     func() { a.saveLogs(a.activeTab(), title, logText(all, fanout)) },
+		Containers: containers,
+		Container:  tgt.container,
+		Previous:   &previous,
+		Timestamps: &stamps,
+		Since:      tgt.since,
+		OnPrevious: func(v bool) { a.setLogOption(func() { a.logPrevious = v }) },
+		OnTimestamps: func(v bool) {
+			a.setLogOption(func() { a.logTimestamps = v })
+		},
+		OnSince: func(v int64) { a.setLogOption(func() { a.logSince = v }) },
 	}
-	if tgt.selector == "" {
-		// A fan-out stream takes no per-container options.
-		page.Containers = containers
-		page.Container = tgt.container
+	if fanout {
+		// A fan-out streams every container; choosing one filters the
+		// lines it already has, without a new request.
+		page.OnContainer = func(name string) {
+			a.mu.Lock()
+			a.logContainer = name
+			a.stashLocked()
+			a.mu.Unlock()
+			a.invalidate()
+		}
+	} else {
 		page.OnContainer = func(name string) { a.setLogOption(func() { a.logContainer = name }) }
-		page.Previous = &previous
-		page.Timestamps = &stamps
-		page.Since = tgt.since
-		page.OnPrevious = func(v bool) { a.setLogOption(func() { a.logPrevious = v }) }
-		page.OnTimestamps = func(v bool) { a.setLogOption(func() { a.logTimestamps = v }) }
-		page.OnSince = func(v int64) { a.setLogOption(func() { a.logSince = v }) }
 	}
 	logs.Draw(c, t, page)
 }
 
-// logText joins lines for the clipboard or a file. Fan-out lines carry
-// their pod so the source stays visible.
+// activeTab is the front tab's ID.
+func (a *App) activeTab() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.active
+}
+
+func lineCount(n int) string {
+	if n == 1 {
+		return "1 line"
+	}
+	return strconv.Itoa(n) + " lines"
+}
+
+// lineSource names where a line came from: its pod, and its container in
+// a fan-out.
+func lineSource(l LogLine) string {
+	if l.Container == "" {
+		return l.Pod
+	}
+	return l.Pod + "/" + l.Container
+}
+
+// clockTime is the time column's text for t, local time, "" for none.
+func clockTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Local().Format("15:04:05")
+}
+
+// seenContainers is the fan-out container chooser: every container (""),
+// then each container the stream has delivered lines from, sorted.
+func seenContainers(lines []LogLine) []string {
+	seen := map[string]bool{}
+	for _, l := range lines {
+		if l.Container != "" {
+			seen[l.Container] = true
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return append([]string{""}, names...)
+}
+
+// linesOf keeps the lines of container.
+func linesOf(lines []LogLine, container string) []LogLine {
+	out := make([]LogLine, 0, len(lines))
+	for _, l := range lines {
+		if l.Container == container {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// logText joins lines for the clipboard or a file: each line's timestamp
+// (RFC 3339, when the stream had them), then, in a fan-out, its source.
 func logText(lines []LogLine, tagged bool) string {
 	var b strings.Builder
 	for _, l := range lines {
+		if !l.Time.IsZero() {
+			b.WriteString(l.Time.Format(time.RFC3339Nano) + " ")
+		}
 		if tagged && l.Pod != "" {
-			b.WriteString("[" + l.Pod + "] ")
+			b.WriteString("[" + lineSource(l) + "] ")
 		}
 		b.WriteString(l.Text)
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// splitTimestamp cuts the RFC 3339 timestamp the API puts before each line
+// when asked for timestamps. A line without one comes back whole.
+func splitTimestamp(text string) (time.Time, string) {
+	stamp, rest, ok := strings.Cut(text, " ")
+	if !ok {
+		stamp, rest = text, ""
+	}
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}, text
+	}
+	return at, rest
+}
+
+// noteLog shows notice in logs tab owner, in place of an older one.
+func (a *App) noteLog(owner, notice string) {
+	a.mu.Lock()
+	if b := a.bodies[owner]; b != nil {
+		b.logNotice, b.logNoticeAt = notice, time.Time{}
+	}
+	if a.active == owner {
+		a.logNotice, a.logNoticeAt = notice, time.Time{}
+	}
+	a.mu.Unlock()
+	a.invalidate()
+}
+
+// failLog shows a failure in logs tab owner. gen > 0 drops it when a newer
+// stream replaced the one that failed.
+func (a *App) failLog(owner string, gen int, msg string) {
+	a.mu.Lock()
+	b := a.bodies[owner]
+	if b == nil || gen > 0 && b.logGen != gen {
+		a.mu.Unlock()
+		return
+	}
+	b.logErr = msg
+	if a.active == owner {
+		a.logErr = msg
+	}
+	a.mu.Unlock()
+	a.invalidate()
 }
 
 func (a *App) logTargetLocked() logTarget {
@@ -177,6 +323,9 @@ func (a *App) restartLogs() {
 	a.logLoading = true
 	a.logFollow = true
 	a.logList = &ui.ListState{FollowEnd: true}
+	// A new stream starts clean: the failure of the one it replaces, and
+	// any passing notice, belong to that one.
+	a.logErr, a.logNotice, a.logNoticeAt = "", "", time.Time{}
 	a.mode = "logs"
 	ctx, cancel := context.WithCancel(context.Background())
 	a.logCancel = cancel
@@ -195,7 +344,7 @@ func (a *App) restartLogs() {
 		a.mu.Unlock()
 		a.invalidate()
 		if err != nil && ctx.Err() == nil {
-			a.setErr(publicError(err))
+			a.failLog(owner, gen, publicError(err))
 		}
 	}()
 }
@@ -205,14 +354,17 @@ func (a *App) restartLogs() {
 // read from the API first, and the tab records it.
 func (a *App) streamLogs(ctx context.Context, owner string, gen int, tgt logTarget) error {
 	if tgt.selector != "" {
-		return a.session.FanoutLogs(ctx, tgt.namespace, tgt.selector, true, logTailLines, func(batch []cluster.LogLine) {
+		opts := cluster.LogOptions{
+			Follow: !tgt.previous, Previous: tgt.previous,
+			Timestamps: tgt.timestamps, TailLines: logTailLines, SinceSeconds: tgt.since,
+		}
+		return a.session.FanoutLogs(ctx, tgt.namespace, tgt.selector, opts, func(batch []cluster.LogLine) {
 			lines := make([]LogLine, len(batch))
 			for i, l := range batch {
-				pod := l.Pod
-				if l.Container != "" {
-					pod += "/" + l.Container
+				lines[i] = LogLine{Pod: l.Pod, Container: l.Container, Text: l.Text}
+				if tgt.timestamps {
+					lines[i].Time, lines[i].Text = splitTimestamp(l.Text)
 				}
-				lines[i] = LogLine{Pod: pod, Text: l.Text}
 			}
 			a.appendLogs(owner, gen, lines)
 		})
@@ -240,6 +392,9 @@ func (a *App) streamLogs(ctx context.Context, owner string, gen int, tgt logTarg
 		lines := make([]LogLine, len(batch))
 		for i, text := range batch {
 			lines[i] = LogLine{Pod: tgt.pod, Text: text}
+			if tgt.timestamps {
+				lines[i].Time, lines[i].Text = splitTimestamp(text)
+			}
 		}
 		a.appendLogs(owner, gen, lines)
 	})
@@ -269,45 +424,51 @@ func (a *App) appendLogs(owner string, gen int, lines []LogLine) {
 
 // saveLogs writes text to a path the user picks. Without a window (tests,
 // headless) it writes to <user config>/nakube/logs/<name>-<time>.log. The
-// result, success or failure, shows in the window's message line.
-func (a *App) saveLogs(name, text string) {
+// result shows in logs tab owner: "Saved logs to …" as a notice, a failure
+// as the tab's error.
+func (a *App) saveLogs(owner, name, text string) {
 	go func() {
-		stamp := time.Now().Format("20060102-150405")
-		base := strings.NewReplacer("/", "_", " ", "_").Replace(name)
-		if base == "" {
-			base = "logs"
+		path, err := a.writeLogs(name, text)
+		switch {
+		case err != nil:
+			a.failLog(owner, 0, publicError(err))
+		case path != "":
+			a.noteLog(owner, "Saved logs to "+path)
 		}
-		file := base + "-" + stamp + ".log"
-		var path string
-		if a.window != nil {
-			p, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.window, Title: "Save logs", DefaultPath: file})
-			if err != nil {
-				a.setErr(publicError(err))
-				return
-			}
-			if p == "" {
-				return
-			}
-			path = p
-		} else {
-			dir, err := os.UserConfigDir()
-			if err != nil {
-				a.setErr(publicError(err))
-				return
-			}
-			dir = filepath.Join(dir, "nakube", "logs")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				a.setErr(publicError(err))
-				return
-			}
-			path = filepath.Join(dir, file)
-		}
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			a.setErr(publicError(err))
-			return
-		}
-		a.setErr("Saved logs to " + path)
 	}()
+}
+
+// writeLogs writes text where saveLogs says; "" with no error is a save
+// dialog the user cancelled.
+func (a *App) writeLogs(name, text string) (string, error) {
+	stamp := time.Now().Format("20060102-150405")
+	base := strings.NewReplacer("/", "_", " ", "_").Replace(name)
+	if base == "" {
+		base = "logs"
+	}
+	file := base + "-" + stamp + ".log"
+	var path string
+	if a.window != nil {
+		p, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.window, Title: "Save logs", DefaultPath: file})
+		if err != nil || p == "" {
+			return "", err
+		}
+		path = p
+	} else {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(dir, "nakube", "logs")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		path = filepath.Join(dir, file)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func (a *App) drawExec(c *ui.Context, t *ui.Theme) {

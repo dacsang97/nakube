@@ -115,11 +115,14 @@ func podLogOptions(opts LogOptions) *corev1.PodLogOptions {
 	return out
 }
 
-// FanoutLogs lists pods by selector and starts one stream per container.
-// Lines are tagged with pod and container. Each batch is copied before return.
-// It returns once every stream ends, with the streams' errors joined; a
-// selector matching no pod is an error too, so an empty view says why.
-func (s *Session) FanoutLogs(ctx context.Context, namespace, selector string, follow bool, tail int64, onBatch func([]LogLine)) error {
+// FanoutLogs lists pods by selector and starts one stream per container,
+// each with opts (Follow, Previous, Timestamps, TailLines, SinceSeconds;
+// opts.Container is ignored: every container streams, and the lines carry
+// theirs). Lines are tagged with pod and container. Each batch is copied
+// before return. It returns once every stream ends, with the streams'
+// errors joined; a selector matching no pod is an error too, so an empty
+// view says why. It does not write.
+func (s *Session) FanoutLogs(ctx context.Context, namespace, selector string, opts LogOptions, onBatch func([]LogLine)) error {
 	cs, err := s.clientset()
 	if err != nil {
 		return err
@@ -141,7 +144,9 @@ func (s *Session) FanoutLogs(ctx context.Context, namespace, selector string, fo
 		wg.Add(1)
 		go func(podName, container string) {
 			defer wg.Done()
-			err := s.StreamLogs(ctx, namespace, podName, container, follow, tail, func(lines []string) {
+			one := opts
+			one.Container = container
+			err := s.StreamLogsWith(ctx, namespace, podName, one, func(lines []string) {
 				if onBatch == nil {
 					return
 				}

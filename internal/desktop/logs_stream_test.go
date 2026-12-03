@@ -183,7 +183,7 @@ func TestDrawerLogsShowDefaultContainerAndFollow(t *testing.T) {
 	}
 	waitFor(t, a, "app lines", func() bool { return hasLine(a, "app-2") })
 	tt.Frame()
-	for _, want := range []string{"app-1", "app-2", "● app", "sidecar", "Follow on"} {
+	for _, want := range []string{"app-1", "app-2", "Container: app", "sidecar", "Follow on"} {
 		if !tt.HasText(want) {
 			t.Fatalf("logs tab misses %q after one frame: %v", want, tt.Texts())
 		}
@@ -208,7 +208,7 @@ func TestDrawerLogsShowDefaultContainerAndFollow(t *testing.T) {
 	}
 	waitFor(t, a, "sidecar lines", func() bool { return hasLine(a, "sidecar-2") })
 	tt.Frame()
-	if !tt.HasText("sidecar-1") || !tt.HasText("● sidecar") || tt.HasText("app-1") {
+	if !tt.HasText("sidecar-1") || !tt.HasText("Container: sidecar") || tt.HasText("app-1") {
 		t.Fatalf("container switch: %v", tt.Texts())
 	}
 	if q := api.logQueries(); len(q) != 2 || q[1].Get("container") != "sidecar" {
@@ -239,7 +239,7 @@ func TestLogStreamErrorIsShown(t *testing.T) {
 	if err := tt.Click("Logs"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a, "stream error", func() bool { return strings.Contains(a.errText, "ContainerCreating") })
+	waitFor(t, a, "stream error", func() bool { return strings.Contains(a.logErr, "ContainerCreating") })
 	tt.Frame()
 	if !tt.HasText("ContainerCreating") || !tt.HasText("No log lines") {
 		t.Fatalf("error not shown in the logs tab: %v", tt.Texts())

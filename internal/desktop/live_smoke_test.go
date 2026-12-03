@@ -214,7 +214,7 @@ func TestLiveDesktopSmoke(t *testing.T) {
 
 	t.Run("logs", func(t *testing.T) {
 		a.mu.Lock()
-		a.errText = ""
+		a.logErr = ""
 		a.mu.Unlock()
 		a.openLogs(ns, pod, "")
 		a.mu.Lock()
@@ -226,10 +226,10 @@ func TestLiveDesktopSmoke(t *testing.T) {
 		opened := waitUntil(t, 30*time.Second, "stream open", func() bool {
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			return !a.logLoading || len(a.logLines) > 0 || a.errText != ""
+			return !a.logLoading || len(a.logLines) > 0 || a.logErr != ""
 		})
 		a.mu.Lock()
-		errText, lines := a.errText, len(a.logLines)
+		errText, lines := a.logErr, len(a.logLines)
 		a.mu.Unlock()
 		if !opened || errText != "" {
 			t.Fatalf("logs stream: opened=%v err=%q lines=%d", opened, errText, lines)

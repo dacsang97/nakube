@@ -2,6 +2,8 @@ package logs
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -132,13 +134,97 @@ func TestChosenContainerShowsLinesAndSkipsReclick(t *testing.T) {
 		Lines: []Line{{Pod: "p", Text: "hello-line"}},
 	}
 	tt := draw(page)
-	if !tt.HasText("hello-line") || !tt.HasText("● app") {
+	if !tt.HasText("hello-line") || !tt.HasText("app") {
 		t.Fatalf("texts = %v", tt.Texts())
 	}
-	if err := tt.Click("● app"); err != nil {
+	if err := tt.Click("app"); err != nil {
 		t.Fatal(err)
 	}
 	if len(chosen) != 0 {
 		t.Fatalf("re-clicking the chosen container restarted the stream: %v", chosen)
+	}
+}
+
+// TestSourceLabelKeepsDistinguishingTail pins that two pods of one
+// ReplicaSet, which differ only at the end, stay apart in the pod column.
+func TestSourceLabelKeepsDistinguishingTail(t *testing.T) {
+	a := SourceLabel("demo-web-5d46484d7c-hmhcm/logger")
+	b := SourceLabel("demo-web-5d46484d7c-mdqt7/logger")
+	if a == b || !strings.HasSuffix(a, "hmhcm/logger") || !strings.HasSuffix(b, "mdqt7/logger") || !strings.HasPrefix(a, "…") {
+		t.Fatalf("labels %q and %q", a, b)
+	}
+	if got := SourceLabel("web-0/app"); got != "web-0/app" {
+		t.Fatalf("short source cut: %q", got)
+	}
+}
+
+// TestColumnsFollowThePage pins that one pod's stream has no pod column,
+// a fan-out has one showing the source's distinguishing tail, and the time
+// column shows only with timestamps.
+func TestColumnsFollowThePage(t *testing.T) {
+	line := Line{Pod: "demo-web-5d46484d7c-hmhcm/web", Color: ui.Hex("#059669"), Time: "09:26:54", Text: "ready"}
+	single := draw(Page{Pod: "p", Filter: new(string), Follow: new(bool), Lines: []Line{line}})
+	if texts := single.Texts(); slices.Contains(texts, "Pod") || slices.Contains(texts, "09:26:54") {
+		t.Fatalf("single-pod view shows pod or time columns: %v", texts)
+	}
+	fan := draw(Page{Pod: "p", Filter: new(string), Follow: new(bool), Lines: []Line{line}, ShowPod: true, ShowTime: true})
+	texts := fan.Texts()
+	if !slices.Contains(texts, "Pod") || !slices.Contains(texts, "Time") || !slices.Contains(texts, "09:26:54") || !slices.Contains(texts, SourceLabel(line.Pod)) {
+		t.Fatalf("fan-out columns missing: %v", texts)
+	}
+}
+
+// TestStreamErrorAndNoticeDrawInTheView pins that the stream's failure and
+// a passing notice draw inside the logs view.
+func TestStreamErrorAndNoticeDrawInTheView(t *testing.T) {
+	tt := draw(Page{Filter: new(string), Follow: new(bool), Err: "previous terminated container not found", Notice: "Copied 3 lines"})
+	for _, want := range []string{"Stream error", "previous terminated container not found", "Copied 3 lines"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q: %v", want, tt.Texts())
+		}
+	}
+}
+
+// TestToolbarRows pins the toolbar's layout: every control on one row in a
+// 900px panel, and on no more than two at 600px.
+func TestToolbarRows(t *testing.T) {
+	stamps, prev := false, false
+	page := Page{
+		Pod: "demo-web-5d46484d7c-hmhcm", Filter: new(string), Follow: new(bool), List: &ui.ListState{},
+		Containers: []string{"web", "logger"}, Container: "web", OnContainer: func(string) {},
+		Previous: &prev, Timestamps: &stamps,
+		OnPrevious: func(bool) {}, OnTimestamps: func(bool) {}, OnSince: func(int64) {}, OnCopyAll: func() {}, OnSave: func() {},
+		Lines: []Line{{Pod: "p", Text: "x"}},
+	}
+	controls := []string{"Back", "Container: web", "Follow off", "Previous off", "Timestamps off", "Since", "Filter", "Copy all", "Save"}
+	rows := func(width int) int {
+		p := page
+		p.List = &ui.ListState{}
+		tt := ui.NewTester(func(c *ui.Context) { Draw(c, c.Theme(), p) }, width, 400)
+		var ys []float32
+		for _, name := range controls {
+			r, ok := tt.Find(name)
+			if !ok {
+				t.Fatalf("no %q at %dpx: %v", name, width, tt.Texts())
+			}
+			if r.X+r.W > float32(width)+0.5 {
+				t.Fatalf("%q ends at %v past %dpx", name, r.X+r.W, width)
+			}
+			ys = append(ys, r.Y+r.H/2)
+		}
+		slices.Sort(ys)
+		n := 1
+		for i := 1; i < len(ys); i++ {
+			if ys[i]-ys[i-1] > 14 {
+				n++
+			}
+		}
+		return n
+	}
+	if n := rows(900); n != 1 {
+		t.Fatalf("toolbar takes %d rows at 900px, want 1", n)
+	}
+	if n := rows(600); n > 2 {
+		t.Fatalf("toolbar takes %d rows at 600px, want at most 2", n)
 	}
 }
