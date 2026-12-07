@@ -19,10 +19,10 @@ func TestFormats(t *testing.T) {
 		got, want string
 	}{
 		{Format(cluster.MetricCPU)(0), "0"},
-		{Format(cluster.MetricCPU)(0.0015), "1.5 mCPU"},
-		{Format(cluster.MetricCPU)(0.35), "350 mCPU"},
-		{Format(cluster.MetricCPU)(1), "1 core"},
-		{Format(cluster.MetricCPU)(1.234), "1.23 cores"},
+		{Format(cluster.MetricCPU)(0.0015), "0.0015"},
+		{Format(cluster.MetricCPU)(0.35), "0.35"},
+		{Format(cluster.MetricCPU)(1), "1"},
+		{Format(cluster.MetricCPU)(1.234), "1.234"},
 		{Bytes(0), "0"},
 		{Bytes(512), "512B"},
 		{Bytes(1536), "1.5Ki"},

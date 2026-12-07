@@ -137,18 +137,21 @@ func drawPods(width int) *ui.Tester {
 }
 
 func TestNarrowTableScrollsSidewaysToLastColumn(t *testing.T) {
-	// The columns fit their values, so only a pane narrower than their
-	// least widths scrolls. The pinned Name leads at the left edge.
+	// At this width Name cannot be pinned without crowding the scrollable
+	// columns, so the table scrolls in definition order.
 	const width = 380
 	tt := drawPods(width)
-	first, ok := tt.Find("Name")
+	first, ok := tt.Find("Namespace")
 	if !ok || first.X >= 16 {
-		t.Fatalf("pinned Name header at %v ok=%v, want at the left edge", first, ok)
+		t.Fatalf("Namespace header at %v ok=%v, want at the left edge after dropping the pin", first, ok)
 	}
 	if age, ok := tt.Find("Age"); ok && age.W > 0 && age.X < width {
 		t.Fatalf("last column visible before scrolling: %v", age)
 	}
 	tt.Scroll(200, 100, 2000, 0)
+	if !tt.HasText("0.003") || tt.HasText("3m") {
+		t.Fatalf("CPU quantity was not rendered in decimal cores: %v", tt.Texts())
+	}
 	age, ok := tt.Find("Age")
 	if !ok || age.W == 0 || age.X+age.W > width {
 		t.Fatalf("last column not visible after scrolling right: %v ok=%v", age, ok)
@@ -156,8 +159,7 @@ func TestNarrowTableScrollsSidewaysToLastColumn(t *testing.T) {
 	if ns, _ := tt.Find("Namespace"); ns.W > 0 && ns.X+ns.W > 0 {
 		t.Fatalf("Namespace did not scroll away: %v", ns)
 	}
-	// Age is right-aligned, header and value alike.
-	if cell, ok := tt.Find("5d"); !ok || math.Abs(float64(cell.X+cell.W-age.X-age.W)) > 0.5 {
+	if cell, ok := tt.Find("5d"); !ok || math.Abs(float64(cell.X-age.X)) > 0.5 {
 		t.Fatalf("rows lost sync with header: header %v cell %v", age, cell)
 	}
 }
@@ -244,7 +246,7 @@ func TestServicesTableBreaksOnlyBetweenItems(t *testing.T) {
 		t.Fatalf("age not in the app's format: %v", tt.Texts())
 	}
 	head, _ := tt.Find("Age")
-	if c, ok := tt.Find("1d"); !ok || math.Abs(float64(c.X+c.W-head.X-head.W)) > 0.5 {
-		t.Fatalf("age %v not right-aligned under its header %v", c, head)
+	if c, ok := tt.Find("1d"); !ok || math.Abs(float64(c.X-head.X)) > 0.5 {
+		t.Fatalf("age %v not left-aligned under its header %v", c, head)
 	}
 }

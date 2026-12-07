@@ -51,7 +51,7 @@ func TestMetricsCardNotFound(t *testing.T) {
 		t.Fatalf("card text %+v", missing)
 	}
 	got := overview.From(nil, nil, nil, cluster.Usage{Available: true, CPUMilli: 12}, nil, time.Now())
-	if got.CPU != "12 mCPU" {
+	if got.CPU != "0.012" {
 		t.Fatalf("available card = %q", got.CPU)
 	}
 }

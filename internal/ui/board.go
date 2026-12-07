@@ -11,7 +11,6 @@ type Column struct {
 	ID, Title       string
 	Width, MinWidth float32
 	Sortable        bool
-	Align           ui.Align
 	// Pinned keeps the column at the table's left edge while the others
 	// scroll sideways under it, as the name and status of a row, so they
 	// always show. Pinned columns gather at the edge in column order,
@@ -420,7 +419,6 @@ func tableColumns(cols []Column) []ui.TableColumn {
 			Width:    col.Width,
 			MinWidth: col.MinWidth,
 			Sortable: col.Sortable,
-			Align:    col.Align,
 		}
 	}
 	return out

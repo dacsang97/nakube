@@ -129,9 +129,8 @@ func TestRowFields(t *testing.T) {
 	if len(row.Dots) != 2 || row.Dots[0].State != DotReady || row.Dots[1].State != DotFailed {
 		t.Fatalf("dots %+v", row.Dots)
 	}
-	// The table shows usage in the app's units (kit.CPUText, kit.ByteText).
-	if !row.Known || kit.CPUText(row.CPU) != "302 mCPU" || kit.ByteText(int64(row.Mem)) != "85.0 Mi" {
-		t.Fatalf("usage %v %v", kit.CPUText(row.CPU), kit.ByteText(int64(row.Mem)))
+	if !row.Known || row.CPU != 0.302 || kit.ByteText(int64(row.Mem)) != "85.0 Mi" {
+		t.Fatalf("usage %v cores, %v bytes", row.CPU, row.Mem)
 	}
 }
 

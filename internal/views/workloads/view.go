@@ -219,8 +219,8 @@ func columns() []ui.TableColumn {
 		{ID: ColNamespace, Title: "Namespace", Width: 150, MinWidth: 110, Sortable: true},
 		{ID: ColName, Title: "Name", MinWidth: 180, Sortable: true},
 		{ID: ColStatus, Title: "Status", Width: 116, MinWidth: 100, Sortable: true},
-		{ID: ColReady, Title: "Ready", Width: 76, MinWidth: 68, Align: ui.End, Sortable: true},
-		{ID: ColAge, Title: "Age", Width: 76, MinWidth: 68, Align: ui.End, Sortable: true},
+		{ID: ColReady, Title: "Ready", Width: 76, MinWidth: 68, Sortable: true},
+		{ID: ColAge, Title: "Age", Width: 76, MinWidth: 68, Sortable: true},
 	}
 }
 

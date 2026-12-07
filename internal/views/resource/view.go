@@ -386,7 +386,7 @@ const cellPad = 10
 // room the pane leaves, down to its longest unbreakable token (a name, an
 // IP, a port) and its title, so no value wraps inside a token; past
 // maxColumn a token ends in an ellipsis. Where even the least widths do
-// not fit, the table scrolls sideways. Numbers and ages align right.
+// not fit, the table scrolls sideways.
 func columns(c *ui.Context, t *ui.Theme, list List, rowAt func(int) int, count int) []kit.Column {
 	out := make([]kit.Column, len(list.Columns))
 	size := t.FontSize
@@ -395,16 +395,13 @@ func columns(c *ui.Context, t *ui.Theme, list List, rowAt func(int) int, count i
 		return w
 	}
 	for col, title := range list.Columns {
-		longest, numeric := "", count > 0
+		longest := ""
 		for row := range min(count, sampleRows) {
 			cells := list.Rows[rowAt(row)].Cells
 			if col >= len(cells) {
 				continue
 			}
 			value := display(title, cells[col])
-			if value != dash && !isNumber(value) && !isAge(title) {
-				numeric = false
-			}
 			for _, token := range tokens(title, value) {
 				if len([]rune(token)) > len([]rune(longest)) {
 					longest = token
@@ -413,9 +410,6 @@ func columns(c *ui.Context, t *ui.Theme, list List, rowAt func(int) int, count i
 		}
 		least := max(measure(title, 600), measure(longest, 0)) + 2*cellPad
 		out[col] = kit.Column{ID: title, Title: title, MinWidth: min(least, maxColumn), Sortable: true}
-		if numeric || isAge(title) {
-			out[col].Align = ui.End
-		}
 		if title == "Name" {
 			// The Name column pins at the table's left edge, as the Pods
 			// board's, at the width of the longest name shown, bounded as

@@ -292,7 +292,7 @@ func TestPodPageSectionsInLensOrder(t *testing.T) {
 func TestPropertiesLinksChipsAndDisclosures(t *testing.T) {
 	a, tt := podDetailApp(t, 0, 1568, 4000)
 	page := drawerTexts(t, tt)
-	for _, want := range []string{"2 Labels", "1 Annotation", "Running", "nginx:1", "http: 8080/TCP", "1 Environmental Variable", "/var/run/secrets/kubernetes.io/serviceaccount", "from kube-api-access (ro)", "CPU 6 mCPU", "Memory 30.0 Mi"} {
+	for _, want := range []string{"2 Labels", "1 Annotation", "Running", "nginx:1", "http: 8080/TCP", "1 Environmental Variable", "/var/run/secrets/kubernetes.io/serviceaccount", "from kube-api-access (ro)", "CPU 0.006", "Memory 30.0 Mi"} {
 		if !slices.Contains(page, want) {
 			t.Fatalf("drawer missing %q: %v", want, page)
 		}
@@ -448,7 +448,7 @@ func TestPodMetricsChartOrLatestReading(t *testing.T) {
 	// Before any history the latest reading charts as a first point, its
 	// values in the legends.
 	texts := drawerTexts(t, tt)
-	for _, want := range []string{"9 mCPU", "50.0 Mi", "Collecting metrics — first reading"} {
+	for _, want := range []string{"0.009", "50.0 Mi", "Collecting metrics — first reading"} {
 		if !slices.Contains(texts, want) {
 			t.Fatalf("no %q before history: %v", want, texts)
 		}

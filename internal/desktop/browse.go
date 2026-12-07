@@ -152,7 +152,7 @@ func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSna
 	for i, vi := range shown {
 		keys[i] = listRowKey(snap.rows[vi])
 	}
-	a.bindList(keys)
+	a.bindList(selected, keys)
 	list := resource.List{
 		Title:   labelFor(selected),
 		Err:     snap.err,
@@ -182,7 +182,7 @@ func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSna
 	if !snap.loading || len(snap.rows) > 0 {
 		// A reload empties the rows while it runs; clearing the key then
 		// would drop the selection of a list that comes back unchanged.
-		a.finishInspect(keys)
+		a.finishInspect(selected, keys)
 	}
 }
 
@@ -1018,7 +1018,7 @@ func (a *App) drawWorkloads(c *ui.Context, t *ui.Theme) {
 	for i, row := range page.Rows {
 		keys[i] = row.Key
 	}
-	a.bindList(keys)
+	a.bindList("workloads", keys)
 	selection := workloads.Draw(c, t, page, contextName, a.namespaceSelector(c, t), &a.listQuery, &a.listFilter, &a.listState, loading, time.Now(), a.openPage)
 	if item := selection.Row; selection.Valid && (selection.Changed || selection.Submitted) {
 		a.openResource(cluster.Identity{
@@ -1028,7 +1028,7 @@ func (a *App) drawWorkloads(c *ui.Context, t *ui.Theme) {
 			Name:      item.Name,
 		})
 	}
-	a.finishInspect(keys)
+	a.finishInspect("workloads", keys)
 }
 
 // filterObjectsLocked keeps watched objects inside the namespace selection.

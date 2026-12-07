@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
@@ -50,12 +52,12 @@ func (a *App) drawNodes(c *ui.Context, t *ui.Theme) {
 	for i, row := range page.Rows {
 		keys[i] = row.Key
 	}
-	a.bindList(keys)
+	a.bindList("nodes", keys)
 	selection := nodes.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading)
 	if selection.Valid && (selection.Changed || selection.Submitted) {
 		a.openResource(page.Rows[selection.Index].Identity)
 	}
-	a.finishInspect(keys)
+	a.finishInspect("nodes", keys)
 }
 
 func (a *App) drawNamespaces(c *ui.Context, t *ui.Theme) {
@@ -69,12 +71,12 @@ func (a *App) drawNamespaces(c *ui.Context, t *ui.Theme) {
 	for i, row := range page.Rows {
 		keys[i] = row.Key
 	}
-	a.bindList(keys)
+	a.bindList("namespaces", keys)
 	selection := namespaces.Draw(c, t, page, &a.listQuery, &a.listFilter, &a.listState, loading, a.OpenCreate)
 	if selection.Valid && (selection.Changed || selection.Submitted) {
 		a.openResource(page.Rows[selection.Index].Identity)
 	}
-	a.finishInspect(keys)
+	a.finishInspect("namespaces", keys)
 }
 
 func (a *App) drawEvents(c *ui.Context, t *ui.Theme) {
@@ -89,12 +91,12 @@ func (a *App) drawEvents(c *ui.Context, t *ui.Theme) {
 	for i, row := range page.Rows {
 		keys[i] = row.Key
 	}
-	a.bindList(keys)
+	a.bindList("events", keys)
 	selection := events.Draw(c, t, page, a.namespaceSelector(c, t), &a.listQuery, &a.listState, loading)
 	if selection.Valid && (selection.Changed || selection.Submitted) {
 		a.openResource(page.Rows[selection.Index].Identity)
 	}
-	a.finishInspect(keys)
+	a.finishInspect("events", keys)
 }
 
 func (a *App) prepareInspect(id string) {
@@ -115,7 +117,10 @@ func (a *App) prepareInspect(id string) {
 	}
 }
 
-func (a *App) bindList(keys []string) {
+func (a *App) bindList(screen string, keys []string) {
+	if len(a.listColumns.Order) == 0 && len(a.listColumns.Widths) == 0 {
+		a.listColumns = cloneLayout(a.columnLayouts()[screen])
+	}
 	a.row = kit.Place(a.row, a.listKey, keys)
 	a.listState.Selected = &a.row
 	a.listState.Sort = &a.listSort
@@ -130,8 +135,16 @@ func (a *App) bindList(keys []string) {
 	}
 }
 
-func (a *App) finishInspect(keys []string) {
-	a.listColumns = cloneLayout(a.listState.Columns)
+func (a *App) finishInspect(screen string, keys []string) {
+	next := a.listState.Columns
+	if !slices.Equal(a.listColumns.Order, next.Order) || !maps.Equal(a.listColumns.Widths, next.Widths) {
+		a.listColumns = cloneLayout(next)
+		layouts := a.columnLayouts()
+		layouts[screen] = a.listColumns
+		if path, err := columnLayoutsPath(); err == nil {
+			_ = writeColumnLayouts(path, layouts)
+		}
+	}
 	if a.row >= 0 && a.row < len(keys) {
 		a.listKey = keys[a.row]
 		return

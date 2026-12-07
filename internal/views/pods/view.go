@@ -74,13 +74,13 @@ func columns(c *ui.Context, t *ui.Theme, page Page) []kit.Column {
 		{ID: ColName, Title: "Name", Width: name, Sortable: true, Pinned: true},
 		{ID: ColNamespace, Title: "Namespace", Width: 120, Sortable: true},
 		{ID: ColContainers, Title: "Containers", Width: 96},
-		{ID: ColCPU, Title: "CPU", Width: 84, Align: ui.End, Sortable: true},
-		{ID: ColMemory, Title: "Memory", Width: 84, Align: ui.End, Sortable: true},
-		{ID: ColRestarts, Title: "Restarts", Width: 84, Align: ui.End, Sortable: true},
+		{ID: ColCPU, Title: "CPU", Width: 84, Sortable: true},
+		{ID: ColMemory, Title: "Memory", Width: 84, Sortable: true},
+		{ID: ColRestarts, Title: "Restarts", Width: 84, Sortable: true},
 		{ID: ColOwner, Title: "Controlled By", Width: 110, Sortable: true},
 		{ID: ColNode, Title: "Node", MinWidth: 120, Sortable: true},
 		{ID: ColQoS, Title: "QoS", Width: 96, Sortable: true},
-		{ID: ColAge, Title: "Age", Width: 56, Align: ui.End, Sortable: true},
+		{ID: ColAge, Title: "Age", Width: 56, Sortable: true},
 		{ID: ColStatus, Title: "Status", Width: 120, Sortable: true},
 	}
 }
@@ -178,7 +178,7 @@ func link(c *ui.Context, t *ui.Theme, text, tip string, linked, on bool, open fu
 	// The hit area stays 40px tall for an easy press, but a negative
 	// margin lets it overflow the row, which keeps the table's 34px rows.
 	e := ui.ButtonBase(c).Role(ui.RoleButton).Grow(1).Shrink(1).MinWidth(40).MinHeight(40).Margin(-linkOverflow, 0).
-		Justify(ui.Start).Padding(1).Radius(4).Border(1, ui.Transparent).Tooltip(tip).Label("Open " + tip)
+		Justify(ui.Start).Padding(1, 0).Radius(4).Border(0, ui.Transparent).Tooltip(tip).Label("Open " + tip)
 	color := t.Accent
 	if on {
 		color = t.AccentText

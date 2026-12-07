@@ -148,7 +148,7 @@ func TestPodPanelShowsContainerUsageAndEvents(t *testing.T) {
 		a.drawObjectEvents(c, c.Theme(), cluster.Identity{Kind: "Pod", Namespace: "web", Name: "p"})
 	}, 900, 1600)
 	// The environment is a disclosure: its count shows, the values once open.
-	for _, want := range []string{"CPU 12 mCPU", "3 Environmental Variables", "Events", "R-e1"} {
+	for _, want := range []string{"CPU 0.012", "3 Environmental Variables", "Events", "R-e1"} {
 		if !tt.HasText(want) {
 			t.Fatalf("pod panel missing %q: %v", want, tt.Texts())
 		}

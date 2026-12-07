@@ -6,29 +6,18 @@ import (
 	"strconv"
 )
 
-// MilliText formats CPU millicores as CPUText does: "250 mCPU", "8 cores".
+// MilliText formats millicores as decimal cores: 250 becomes "0.25".
 func MilliText(milli int64) string {
 	return CPUText(float64(milli) / 1000)
 }
 
-// CPUText formats a CPU amount given in cores, with its unit
-// spelled out: "250 mCPU" under one core, else "1.5 cores". Kubernetes's
-// bare "250m" reads as minutes beside a "5m / 15m / 1h" range.
+// CPUText formats decimal cores without a suffix or trailing zeros.
 func CPUText(cores float64) string {
-	switch {
-	case cores <= 0:
+	if cores <= 0 {
 		return "0"
-	case cores < 1:
-		m := cores * 1000
-		if m < 10 {
-			return strconv.FormatFloat(math.Round(m*10)/10, 'f', -1, 64) + " mCPU"
-		}
-		return strconv.Itoa(int(math.Round(m))) + " mCPU"
-	case cores == 1:
-		return "1 core"
-	default:
-		return strconv.FormatFloat(math.Round(cores*100)/100, 'f', -1, 64) + " cores"
 	}
+	// Keep nanocore precision without displaying floating-point noise.
+	return strconv.FormatFloat(math.Round(cores*1e9)/1e9, 'f', -1, 64)
 }
 
 // ByteText formats a byte count in binary units with one decimal.

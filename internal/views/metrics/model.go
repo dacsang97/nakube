@@ -123,8 +123,7 @@ func anyOK(points []cluster.PromPoint) bool {
 	return false
 }
 
-// Format is the value format of a tab's axis and tooltip. CPU is cores
-// with the unit spelled out (kit.CPUText).
+// Format is the value format of a tab's axis and tooltip. CPU uses decimal cores.
 func Format(tab string) func(float64) string {
 	switch tab {
 	case cluster.MetricCPU:
