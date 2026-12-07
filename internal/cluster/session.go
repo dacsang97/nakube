@@ -274,6 +274,21 @@ func (s *Session) Clientset() (kubernetes.Interface, error) {
 	return s.clientset()
 }
 
+// ClientsetForContext atomically verifies the selected context and captures
+// its client, which stays bound to that context if the Session is switched
+// while a request is in flight.
+func (s *Session) ClientsetForContext(expected string) (kubernetes.Interface, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.name != expected {
+		return nil, errors.New("kube context changed before the request")
+	}
+	if s.cs == nil {
+		return nil, ErrNoContext
+	}
+	return s.cs, nil
+}
+
 func (s *Session) dynamicClient() (dynamic.Interface, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

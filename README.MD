@@ -46,6 +46,12 @@ Owner and Node links support Tab focus and Enter or Space activation, with a vis
 
 Pod details list each regular and init container's environment in manifest order, including plain values, all `valueFrom` references, and `envFrom` sources without resolving Secret data. For Pods owned by a Deployment, StatefulSet, DaemonSet, or CronJob (including ReplicaSet and Job ownership chains), the drawer can add plain values directly and edit or remove existing entries on the owning pod template, triggering the normal rollout. Standalone Pods stay read-only because Kubernetes does not allow changing their live environment.
 
+## Overview
+
+**Usage over time** plots the chosen node role's CPU or memory in cores or GiB, with a dashed line at its current allocatable. A gap in the readings is a gap in the line, and point or use the arrow keys for a time and value. **Capacity** puts usage, requests, and configured limits on one scale against the same allocatable marker: what is past it is drawn past it, and limits above allocatable are labelled overcommitted, which is not memory pressure. Pods count active pods bound to those nodes against allocatable slots, with Pending pods no node has taken shown apart. The chart sits beside Capacity from 900 px of content width and above it below that. The time range moves only the chart: the current readings are the latest poll, and show a dash unless every node of the role reported.
+
+The chart's history is the metrics-server readings this window has taken, so it starts when the window opened; the line says how much of the range it covers. For 15m, 1h, and 24h it asks Prometheus first, through the same service and **Settings → Metrics** override as Pod metrics, for the kubelet's `node_cpu_usage_seconds_total` and `node_memory_working_set_bytes` with a `node` label equal to the Kubernetes node name, one cluster per service. A line is drawn only where every node of the role has exactly one reading, and the chart says which source it shows; when Prometheus has nothing usable it shows the metrics-server history whole, with the reason. It never joins the two. Readings from before a node of the role existed are left out.
+
 ## Metrics
 
 A pod's details open on a Metrics block: CPU, memory, network, and filesystem over 1h, 6h, 24h, or 7d, about 60 bars per range. Point at a bar, or use the arrow keys, for its values.

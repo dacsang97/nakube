@@ -17,7 +17,7 @@ func TestCountLineShowsCordonedBadge(t *testing.T) {
 	s := From(nodes, nil, nil, cluster.Usage{}, nil, time.Now())
 	role, metric, window := "", "", ""
 	tt := ui.NewTester(func(c *ui.Context) {
-		Draw(c, c.Theme(), s, nil, "dev", &role, &metric, &window, time.Now(), nil, nil)
+		Draw(c, c.Theme(), s, nil, "dev", &role, &metric, &window, time.Now(), nil, nil, nil)
 	}, 1100, 300)
 	if !tt.HasText("1 cordoned") {
 		t.Fatalf("no cordoned badge: %v", tt.Texts())

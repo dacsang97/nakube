@@ -451,6 +451,11 @@ func (a *App) startWatch(ctx context.Context) {
 		a.watchCancel()
 	}
 	a.watchCancel = cancel
+	// The old context's poller must not write a reading into the new one's
+	// state while it starts: the caller restarts it once the watch is up.
+	if a.metricsCancel != nil {
+		a.metricsCancel()
+	}
 	a.pods = map[string]*corev1.Pod{}
 	a.nodes = map[string]*corev1.Node{}
 	a.namespaces = map[string]*corev1.Namespace{}
@@ -508,7 +513,9 @@ func (a *App) pollMetrics(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		a.noteUsage(usage, err)
+		if !a.noteUsageIn(ctx, usage, err) {
+			return
+		}
 		a.mu.Lock()
 		a.ensurePodUsageLocked(time.Now(), podNamespaces(a.pods))
 		a.mu.Unlock()
@@ -524,19 +531,36 @@ func (a *App) pollMetrics(ctx context.Context) {
 // noteUsage records a metrics-client result. A missing API does not append
 // a sample, so the chart cannot invent a zero.
 func (a *App) noteUsage(usage cluster.Usage, err error) {
+	a.noteUsageIn(context.Background(), usage, err)
+}
+
+// noteUsageIn records a result unless ctx, the poller that took it, was
+// cancelled: that check and the write share one lock, so a reading from a
+// context that has been left cannot land in the next one. A failed poll
+// marks a gap in the history it follows, once; before any history there is
+// nothing to mark. It reports whether the poller should go on.
+func (a *App) noteUsageIn(ctx context.Context, usage cluster.Usage, err error) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
 	a.usage = usage
 	a.usageErr = err
 	a.metricsSeen = true
+	now := time.Now()
 	if err != nil || !usage.Available {
-		return
+		if n := len(a.samples); n > 0 && len(a.samples[n-1].Nodes) > 0 {
+			a.samples = append(a.samples, overview.Sample{At: now})
+		}
+		return true
 	}
 	a.samples = append(a.samples, overview.Sample{
-		At:    time.Now(),
+		At:    now,
 		Nodes: append([]cluster.NodeUsage(nil), usage.Nodes...),
 	})
-	a.samples = overview.Trim(a.samples, time.Now())
+	a.samples = overview.Trim(a.samples, now)
+	return true
 }
 
 func (a *App) onWatch(ev cluster.WatchEvent) {
@@ -767,6 +791,7 @@ func (a *App) view(c *ui.Context) {
 	a.tabKeys(c)
 	a.railKeys(c)
 	a.searchKeys(c)
+	a.releaseOverviewHistory()
 }
 
 func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, confirm *Confirm, shown overview.Snapshot, samples []overview.Sample, wait overview.Wait) {
@@ -789,7 +814,7 @@ func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, 
 		a.drawSettings(c, t)
 	case r.Match("/overview"), r.Match("/"):
 		r.Title("Overview")
-		overview.Draw(c, t, shown, samples, current, &a.overviewRole, &a.overviewMetric, &a.overviewRange, time.Now(), a.openPage, &wait)
+		overview.Draw(c, t, shown, samples, current, &a.overviewRole, &a.overviewMetric, &a.overviewRange, time.Now(), a.openPage, &wait, a.overviewHistory)
 	case r.Match("/{id}"):
 		id := r.Param("id")
 		r.Title(labelFor(id))

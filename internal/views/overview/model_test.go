@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestFromDoesNotInventUsage(t *testing.T) {
 	}
 }
 
-func TestPresentSplitsMasterAndDoesNotFillGaps(t *testing.T) {
+func TestPresentSplitsRolesAndKeepsCurrentOutOfTheWindow(t *testing.T) {
 	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 	nodes := map[string]*corev1.Node{
 		"cp": node("cp", true, true, "1000m", "1Gi", "4"),
@@ -70,14 +71,12 @@ func TestPresentSplitsMasterAndDoesNotFillGaps(t *testing.T) {
 		"api": pod("api", "wk", corev1.PodRunning, "250m", "500m", "128Mi", "256Mi"),
 		"sys": pod("sys", "cp", corev1.PodRunning, "100m", "100m", "64Mi", "64Mi"),
 	}
-	s := From(nodes, pods, nil, cluster.Usage{Available: true, CPUMilli: 300}, nil, now)
-	samples := []Sample{{
-		At: now.Add(-2 * time.Minute),
-		Nodes: []cluster.NodeUsage{
-			{Name: "wk", CPUMilli: 400, MemoryBytes: 512 * 1024 * 1024},
-			{Name: "cp", CPUMilli: 80, MemoryBytes: 64 * 1024 * 1024},
-		},
+	usage := cluster.Usage{Available: true, Nodes: []cluster.NodeUsage{
+		{Name: "cp", CPUMilli: 80, MemoryBytes: 64 << 20},
+		{Name: "wk", CPUMilli: 300, MemoryBytes: 512 << 20},
 	}}
+	s := From(nodes, pods, nil, usage, nil, now)
+	samples := []Sample{{At: now.Add(-2 * time.Minute), Nodes: usage.Nodes}}
 	worker := Present(s, Worker, CPU, "15m", samples, now)
 	if !worker.HasMaster || !worker.HasWorker {
 		t.Fatal("roles not detected")
@@ -85,7 +84,7 @@ func TestPresentSplitsMasterAndDoesNotFillGaps(t *testing.T) {
 	if worker.CPU.Allocatable != 4000 || worker.CPU.Requests != 250 || worker.CPU.Limits != 500 {
 		t.Fatalf("worker cpu %+v", worker.CPU)
 	}
-	if !worker.CPU.UsageOK || worker.CPU.Usage != 400 {
+	if !worker.CPU.UsageOK || worker.CPU.Usage != 300 {
 		t.Fatalf("worker usage %+v", worker.CPU)
 	}
 	if worker.Running != 1 {
@@ -95,20 +94,46 @@ func TestPresentSplitsMasterAndDoesNotFillGaps(t *testing.T) {
 	if master.CPU.Usage != 80 || master.CPU.Requests != 100 || master.CPU.Allocatable != 1000 {
 		t.Fatalf("master leaked worker totals %+v", master.CPU)
 	}
-	old := Present(s, Worker, CPU, "1m", samples, now)
-	if old.CPU.UsageOK || anyOK(old.History) {
-		t.Fatal("a sample outside the window became a bar")
+	// The window moves the chart, never the reading beside it.
+	short := Present(s, Worker, CPU, "1m", samples, now)
+	if !short.CPU.UsageOK || short.CPU.Usage != 300 {
+		t.Fatalf("narrowing the window changed the current reading %+v", short.CPU)
 	}
-	for _, p := range worker.History {
-		if !p.OK {
-			if !math.IsNaN(p.Value) {
-				t.Fatal("empty bucket stored as zero")
-			}
-			continue
+	if len(short.Timeline.Points) != 0 {
+		t.Fatal("a sample outside the window was drawn")
+	}
+	if len(worker.Timeline.Points) != 1 || worker.Timeline.Points[0].Value != 300 {
+		t.Fatalf("timeline %+v", worker.Timeline.Points)
+	}
+}
+
+func TestCurrentUsageNeedsEveryNodeOfTheRole(t *testing.T) {
+	now := time.Now()
+	nodes := map[string]*corev1.Node{
+		"a": node("a", true, false, "1000m", "1Gi", "8"),
+		"b": node("b", true, false, "1000m", "1Gi", "8"),
+	}
+	for name, tc := range map[string]struct {
+		nodes  []cluster.NodeUsage
+		ok     bool
+		report int
+		cpu    float64
+	}{
+		"complete zero": {[]cluster.NodeUsage{{Name: "a"}, {Name: "b"}}, true, 2, 0},
+		"partial":       {[]cluster.NodeUsage{{Name: "a", CPUMilli: 10}}, false, 1, 0},
+		"duplicate":     {[]cluster.NodeUsage{{Name: "a", CPUMilli: 10}, {Name: "a", CPUMilli: 10}, {Name: "b", CPUMilli: 5}}, false, 1, 0},
+		"unknown name":  {[]cluster.NodeUsage{{Name: "a", CPUMilli: 1}, {Name: "x", CPUMilli: 9}}, false, 1, 0},
+		"none":          {nil, false, 0, 0},
+	} {
+		s := From(nodes, nil, nil, cluster.Usage{Available: true, Nodes: tc.nodes}, nil, now)
+		got := Present(s, Worker, CPU, "15m", nil, now).CPU
+		if got.UsageOK != tc.ok || got.Reporting != tc.report || got.Expected != 2 || got.Usage != tc.cpu {
+			t.Errorf("%s: %+v", name, got)
 		}
-		if p.Value == 0 {
-			t.Fatal("filled a gap with zero")
-		}
+	}
+	s := From(nodes, nil, nil, cluster.Usage{Available: true, Nodes: []cluster.NodeUsage{{Name: "a"}, {Name: "b"}}}, errors.New("late"), now)
+	if Present(s, Worker, CPU, "15m", nil, now).CPU.UsageOK {
+		t.Fatal("a failed latest poll still showed a reading")
 	}
 }
 
@@ -118,7 +143,20 @@ func anyOK(points []Point) bool {
 			return true
 		}
 	}
-	return false
+	if shape != "0#_#_#_#" {
+		t.Fatalf("shape %q", shape)
+	}
+	if got[1].Value != 20 {
+		t.Fatalf("sum %v", got[1].Value)
+	}
+	young := []NodeRef{{Name: "a"}, {Name: "b", Created: at(80)}}
+	got = localHistory(samples, young, at(0), now, true)
+	if len(got) == 0 || got[0].At.Before(at(80)) {
+		t.Fatalf("a reused name inherited older readings: %+v", got)
+	}
+	if mem := localHistory(samples, refs, at(0), now, false); mem[1].Value != 20<<20 {
+		t.Fatalf("memory %v", mem[1].Value)
+	}
 }
 
 func node(name string, ready, master bool, cpu, mem, pods string) *corev1.Node {

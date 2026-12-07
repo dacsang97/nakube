@@ -379,6 +379,7 @@ func (a *App) fetchPodMetrics(ctx context.Context, key metricsKey) metrics.View 
 	if a.session.Current() != key.Context {
 		return metrics.View{Err: "Context changed."}
 	}
+	gen := a.metricsGeneration()
 	src, err := a.promSource(ctx, cs, key.Context)
 	if err != nil {
 		return metrics.View{Err: metrics.Message(err)}
@@ -407,9 +408,7 @@ func (a *App) fetchPodMetrics(ctx context.Context, key metricsKey) metrics.View 
 		}
 		if metrics.SourceGone(err) {
 			// The service moved or lost its pods: find it again next time.
-			a.mu.Lock()
-			delete(a.promFound, key.Context)
-			a.mu.Unlock()
+			a.evictPromSource(key.Context, gen)
 		}
 		return metrics.View{Source: src.String(), Err: metrics.Message(err)}
 	}
@@ -420,6 +419,7 @@ func (a *App) fetchPodMetrics(ctx context.Context, key metricsKey) metrics.View 
 // found again after metricsEvery, and a changed override at once.
 func (a *App) promSource(ctx context.Context, cs kubernetes.Interface, contextName string) (cluster.PromSource, error) {
 	a.mu.Lock()
+	gen := a.metricsGen
 	override := a.promOverridesLocked()[contextName]
 	found, ok := a.promFound[contextName]
 	a.mu.Unlock()
@@ -428,17 +428,39 @@ func (a *App) promSource(ctx context.Context, cs kubernetes.Interface, contextNa
 	}
 	src, err := cluster.DiscoverPrometheus(ctx, cs, override)
 	a.mu.Lock()
-	if a.promFound == nil {
-		a.promFound = map[string]promFound{}
+	// A reset while the lookup ran (another context, a new override) makes
+	// its answer one nobody asked for.
+	if a.metricsGen == gen {
+		if a.promFound == nil {
+			a.promFound = map[string]promFound{}
+		}
+		a.promFound[contextName] = promFound{src: src, err: err, at: time.Now(), override: override}
 	}
-	a.promFound[contextName] = promFound{src: src, err: err, at: time.Now(), override: override}
 	a.mu.Unlock()
 	return src, err
+}
+
+func (a *App) metricsGeneration() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.metricsGen
+}
+
+// evictPromSource drops a context's found source, as when its service went
+// away, unless a reset has already replaced what the caller saw.
+func (a *App) evictPromSource(contextName string, gen int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.metricsGen == gen {
+		delete(a.promFound, contextName)
+	}
 }
 
 // forgetMetricsLocked drops every chart and found source, as on a context
 // switch or a new override. A fetch in flight lands in no entry.
 func (a *App) forgetMetricsLocked() {
+	a.metricsGen++
+	a.dropOverviewHistoryLocked()
 	a.metricsCache = map[metricsKey]*metricsEntry{}
 	a.promFound = map[string]promFound{}
 	a.metricsShown = metricsShown{}

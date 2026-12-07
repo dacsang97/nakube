@@ -9,6 +9,20 @@ import (
 	"github.com/egoist/mygo/ui/chart"
 )
 
+// Sample is one real sample in a history. OK false is a gap, not a zero.
+type Sample struct {
+	At    time.Time
+	Value float64
+	OK    bool
+}
+
+func clock(at time.Time, span time.Duration) string {
+	if span <= 6*time.Hour {
+		return at.Format("15:04")
+	}
+	return at.Format("Jan 2 15:04")
+}
+
 const (
 	// trendHeight is the plot's height: Lens's detail charts are about as
 	// tall, two of them fitting above the fold of a details drawer.

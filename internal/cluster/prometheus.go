@@ -123,10 +123,35 @@ func servicePort(svc *corev1.Service, want string) string {
 // one point per step from start to end. Every series in the result is
 // summed into its slot. A slot nothing reported is a gap.
 func QueryRange(ctx context.Context, client rest.Interface, src PromSource, query string, start, end time.Time, step time.Duration) ([]PromPoint, error) {
+	body, err := queryRangeBody(ctx, client, src, query, start, end, step)
+	if err != nil {
+		return nil, err
+	}
+	return parseMatrix(body, start, end, step)
+}
+
+// PromSeries is one series of a range query with its labels. Points has a
+// slot per step from start to end, as QueryRange's does.
+type PromSeries struct {
+	Labels map[string]string
+	Points []PromPoint
+}
+
+// QueryRangeSeries runs one range query and keeps every series apart, so a
+// caller can tell which node, or how many sources, reported each slot.
+func QueryRangeSeries(ctx context.Context, client rest.Interface, src PromSource, query string, start, end time.Time, step time.Duration) ([]PromSeries, error) {
+	body, err := queryRangeBody(ctx, client, src, query, start, end, step)
+	if err != nil {
+		return nil, err
+	}
+	return parseSeries(body, start, end, step)
+}
+
+func queryRangeBody(ctx context.Context, client rest.Interface, src PromSource, query string, start, end time.Time, step time.Duration) ([]byte, error) {
 	if step <= 0 || !end.After(start) {
 		return nil, errors.New("empty range")
 	}
-	body, err := client.Get().
+	return client.Get().
 		AbsPath("/api/v1/namespaces", src.Namespace, "services", src.Service+":"+src.Port, "proxy", "api/v1/query_range").
 		Param("query", query).
 		Param("start", strconv.FormatInt(start.Unix(), 10)).
@@ -134,10 +159,6 @@ func QueryRange(ctx context.Context, client rest.Interface, src PromSource, quer
 		Param("step", strconv.Itoa(int(step/time.Second))).
 		Do(ctx).
 		Raw()
-	if err != nil {
-		return nil, err
-	}
-	return parseMatrix(body, start, end, step)
 }
 
 type promResponse struct {
@@ -146,12 +167,34 @@ type promResponse struct {
 	Data   struct {
 		ResultType string `json:"resultType"`
 		Result     []struct {
+			Metric map[string]string    `json:"metric"`
 			Values [][2]json.RawMessage `json:"values"`
 		} `json:"result"`
 	} `json:"data"`
 }
 
 func parseMatrix(body []byte, start, end time.Time, step time.Duration) ([]PromPoint, error) {
+	all, err := parseSeries(body, start, end, step)
+	if err != nil {
+		return nil, err
+	}
+	n := int(end.Sub(start)/step) + 1
+	points := make([]PromPoint, n)
+	for i := range points {
+		points[i].At = start.Add(time.Duration(i) * step)
+	}
+	for _, series := range all {
+		for i, p := range series.Points {
+			if p.OK {
+				points[i].Value += p.Value
+				points[i].OK = true
+			}
+		}
+	}
+	return points, nil
+}
+
+func parseSeries(body []byte, start, end time.Time, step time.Duration) ([]PromSeries, error) {
 	var resp promResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("prometheus response: %w", err)
@@ -163,11 +206,12 @@ func parseMatrix(body []byte, start, end time.Time, step time.Duration) ([]PromP
 		return nil, errors.New(resp.Error)
 	}
 	n := int(end.Sub(start)/step) + 1
-	points := make([]PromPoint, n)
-	for i := range points {
-		points[i].At = start.Add(time.Duration(i) * step)
-	}
+	out := make([]PromSeries, 0, len(resp.Data.Result))
 	for _, series := range resp.Data.Result {
+		points := make([]PromPoint, n)
+		for i := range points {
+			points[i].At = start.Add(time.Duration(i) * step)
+		}
 		for _, pair := range series.Values {
 			var ts float64
 			var raw string
@@ -186,6 +230,7 @@ func parseMatrix(body []byte, start, end time.Time, step time.Duration) ([]PromP
 			points[i].Value += v
 			points[i].OK = true
 		}
+		out = append(out, PromSeries{Labels: series.Metric, Points: points})
 	}
-	return points, nil
+	return out, nil
 }
