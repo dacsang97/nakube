@@ -137,10 +137,68 @@ func TestCurrentUsageNeedsEveryNodeOfTheRole(t *testing.T) {
 	}
 }
 
-func anyOK(points []Point) bool {
-	for _, p := range points {
-		if p.OK {
-			return true
+func TestPresentCountsActiveBoundPods(t *testing.T) {
+	now := time.Now()
+	nodes := map[string]*corev1.Node{"wk": node("wk", true, false, "4000m", "4Gi", "20")}
+	pods := map[string]*corev1.Pod{
+		"run":   pod("run", "wk", corev1.PodRunning, "100m", "200m", "64Mi", "128Mi"),
+		"pend":  pod("pend", "wk", corev1.PodPending, "100m", "200m", "64Mi", "128Mi"),
+		"free":  pod("free", "", corev1.PodPending, "900m", "900m", "1Gi", "1Gi"),
+		"bad":   pod("bad", "wk", corev1.PodFailed, "700m", "700m", "1Gi", "1Gi"),
+		"done":  pod("done", "wk", corev1.PodSucceeded, "700m", "700m", "1Gi", "1Gi"),
+		"limbo": pod("limbo", "wk", corev1.PodUnknown, "50m", "50m", "32Mi", "32Mi"),
+	}
+	got := Present(From(nodes, pods, nil, cluster.Usage{}, nil, now), Worker, CPU, "15m", nil, now)
+	if got.Pods.Usage != 3 || got.Running != 1 || got.Pending != 1 || got.Failed != 1 || got.Unassigned != 1 {
+		t.Fatalf("pods %+v running %d pending %d failed %d free %d", got.Pods, got.Running, got.Pending, got.Failed, got.Unassigned)
+	}
+	if got.CPU.Requests != 250 || got.CPU.Limits != 450 {
+		t.Fatalf("terminal and unbound pods counted: %+v", got.CPU)
+	}
+}
+
+func TestPodResourcesFollowTheScheduler(t *testing.T) {
+	p := pod("p", "wk", corev1.PodRunning, "100m", "100m", "64Mi", "64Mi")
+	p.Spec.InitContainers = []corev1.Container{{Name: "init", Resources: corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
+	}}}
+	p.Spec.Overhead = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m")}
+	reqCPU, _, reqMem, _ := podResources(p)
+	if reqCPU != 510 || reqMem != 64<<20 {
+		t.Fatalf("init and overhead: cpu %d mem %d", reqCPU, reqMem)
+	}
+}
+
+func TestHistoryKeepsGapsAndForgetsReusedNodeNames(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	at := func(sec int) time.Time { return now.Add(time.Duration(sec-300) * time.Second) }
+	both := func(a, b int64) []cluster.NodeUsage {
+		return []cluster.NodeUsage{{Name: "a", CPUMilli: a, MemoryBytes: a << 20}, {Name: "b", CPUMilli: b, MemoryBytes: b << 20}}
+	}
+	refs := []NodeRef{{Name: "a"}, {Name: "b"}}
+	samples := []Sample{
+		{At: at(0), Nodes: both(0, 0)}, // a true zero
+		{At: at(15), Nodes: both(10, 10)},
+		{At: at(30), Nodes: []cluster.NodeUsage{{Name: "a", CPUMilli: 99}}}, // b missing
+		{At: at(45), Nodes: both(20, 20)},
+		{At: at(60)}, // a failed poll
+		{At: at(75)},
+		{At: at(90), Nodes: both(30, 30)},
+		{At: at(200), Nodes: both(40, 40)}, // nothing for 110 s
+	}
+	got := localHistory(samples, refs, at(0), now, true)
+	var shape string
+	for _, p := range got {
+		switch {
+		case !p.OK:
+			shape += "_"
+			if !math.IsNaN(p.Value) {
+				t.Fatal("a gap stored a number")
+			}
+		case p.Value == 0:
+			shape += "0"
+		default:
+			shape += "#"
 		}
 	}
 	if shape != "0#_#_#_#" {

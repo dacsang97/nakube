@@ -232,11 +232,17 @@ type App struct {
 	railExpanded bool
 	settingsPage string
 
-	metricsCache  map[metricsKey]*metricsEntry
-	metricsUI     metricsBlock
-	metricsShown  metricsShown
-	metricsFetch  metricsFetcher
-	promFound     map[string]promFound
+	metricsCache map[metricsKey]*metricsEntry
+	metricsUI    metricsBlock
+	metricsShown metricsShown
+	metricsFetch metricsFetcher
+	promFound    map[string]promFound
+	// metricsGen moves on every reset of what is known about a Prometheus.
+	// A lookup or fetch that began before the move lands nowhere.
+	metricsGen    int
+	ovHist        *overviewEntry
+	ovShown       bool
+	ovFetch       overviewFetcher
 	promOverrides map[string]string
 	promLoaded    bool
 	promDraft     string
