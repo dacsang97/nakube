@@ -101,10 +101,7 @@ func Visible(columns []string, rows []Row, query string, order ui.SortOrder) []i
 		// An empty value sorts after a present one in either direction,
 		// as the inspect boards' unknowns do.
 		if a.empty != b.empty && mode != sortText {
-			if a.empty {
-				return false
-			}
-			return true
+			return !a.empty
 		}
 		switch mode {
 		case sortNumeric:
@@ -151,8 +148,21 @@ var quantityUnits = []struct {
 	suffix string
 	mult   float64
 }{
-	{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40}, {"Pi", 1 << 50}, {"Ei", 1 << 60},
-	{"n", 1e-9}, {"u", 1e-6}, {"m", 1e-3}, {"k", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12}, {"P", 1e15}, {"E", 1e18},
+	{"Ki", 1 << 10},
+	{"Mi", 1 << 20},
+	{"Gi", 1 << 30},
+	{"Ti", 1 << 40},
+	{"Pi", 1 << 50},
+	{"Ei", 1 << 60},
+	{"n", 1e-9},
+	{"u", 1e-6},
+	{"m", 1e-3},
+	{"k", 1e3},
+	{"M", 1e6},
+	{"G", 1e9},
+	{"T", 1e12},
+	{"P", 1e15},
+	{"E", 1e18},
 }
 
 // parseQuantity reads a display number: plain digits with optional comma
