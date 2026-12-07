@@ -202,6 +202,7 @@ type App struct {
 	listQuery         string
 	listFilter        int
 	listSort          ui.SortOrder
+	sortDrawn         ui.SortOrder
 	listColumns       ui.TableLayout
 	listKey           string
 	listState         ui.ListState

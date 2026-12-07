@@ -89,15 +89,42 @@ func (a *App) drawMain(c *ui.Context, t *ui.Theme, id string, snap listSnap) {
 	a.drawList(c, t, id, snap)
 }
 
-func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSnap) {
+// listTable is the data drawList shows: the columns, with placeholders
+// while the first load runs, and the rows as resource rows.
+func listTable(id string, snap listSnap) ([]string, []resource.Row) {
 	cols := snap.columns
 	if snap.loading && len(cols) == 0 {
-		cols = placeholderColumns(selected)
+		cols = placeholderColumns(id)
 	}
 	rows := make([]resource.Row, len(snap.rows))
 	for i, row := range snap.rows {
 		rows[i] = resource.Row{Kind: row.Identity.Kind, Name: row.Name, Cells: row.Cells}
 	}
+	return cols, rows
+}
+
+func indexOfString(items []string, item string) int {
+	for i, v := range items {
+		if v == item {
+			return i
+		}
+	}
+	return -1
+}
+
+// listRowKey is the identity a row's selection follows across re-sorts
+// and refiltering. Kubernetes objects are unique by kind, namespace and
+// name; a forward is not (one pod can forward several ports), so it keys
+// by its endpoints.
+func listRowKey(row listRow) string {
+	if row.Forward != nil {
+		return fmt.Sprintf("forward/%s/%s/%s/%d/%d", row.Forward.Context, row.Forward.Namespace, row.Forward.Pod, row.Forward.Local, row.Forward.Remote)
+	}
+	return row.Identity.Kind + "/" + row.Namespace + "/" + row.Name
+}
+
+func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSnap) {
+	cols, rows := listTable(selected, snap)
 	a.mu.Lock()
 	filtered := a.namespaceFilteredLocked(selected)
 	a.mu.Unlock()
@@ -105,17 +132,38 @@ func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSna
 	if filtered {
 		tools = a.namespaceSelector(c, t)
 	}
+	if a.listSort.Column == "" {
+		// Name where there is one; Port Forwards have none — their rows
+		// are named by the pod, so that is their natural order.
+		a.listSort = ui.SortOrder{Column: "Name"}
+		if indexOfString(cols, "Name") < 0 && indexOfString(cols, "Pod") >= 0 {
+			a.listSort = ui.SortOrder{Column: "Pod"}
+		}
+	}
+	// The selection keys order as the table does: the query's matches
+	// sorted as the sort says, one pipeline (resource.Visible) here and
+	// in Draw. The sort drawn with is captured for selectedRowLocked: a
+	// header click mutates a.listSort while this pass builds, but the rows
+	// it shows reorder next pass, so resolutions inside this pass must use
+	// the sort they were drawn by.
+	a.sortDrawn = a.listSort
+	shown := resource.Visible(cols, rows, a.listQuery, a.listSort)
+	keys := make([]string, len(shown))
+	for i, vi := range shown {
+		keys[i] = listRowKey(snap.rows[vi])
+	}
+	a.bindList(keys)
 	list := resource.List{
-		Title:    labelFor(selected),
-		Err:      snap.err,
-		Notice:   snap.notice,
-		Empty:    a.emptyListText(selected),
-		Loading:  snap.loading,
-		Columns:  cols,
-		Rows:     rows,
-		Selected: &a.row,
-		Query:    &a.listQuery,
-		Tools:    tools,
+		Title:   labelFor(selected),
+		Err:     snap.err,
+		Notice:  snap.notice,
+		Empty:   a.emptyListText(selected),
+		Loading: snap.loading,
+		Columns: cols,
+		Rows:    rows,
+		State:   &a.listState,
+		Query:   &a.listQuery,
+		Tools:   tools,
 	}
 	if !isLive(selected) {
 		list.OnRefresh = func() { a.loadList(selected) }
@@ -125,36 +173,33 @@ func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSna
 		// new resource; Helm releases and forwards are not API objects.
 		list.OnCreate = a.OpenCreate
 	}
-	// With a query, a.row is a position among the visible rows; Draw maps
-	// it back, so selection.Index always indexes snap.rows.
+	// a.row is a position among the visible rows; Draw maps it back, so
+	// selection.Index always indexes snap.rows.
 	selection := resource.Draw(c, t, list)
 	if selection.Valid && (selection.Changed || selection.Submitted) {
 		a.openResource(snap.rows[selection.Index].Identity)
 	}
+	if !snap.loading || len(snap.rows) > 0 {
+		// A reload empties the rows while it runs; clearing the key then
+		// would drop the selection of a list that comes back unchanged.
+		a.finishInspect(keys)
+	}
 }
 
 // selectedRowLocked is the row the list selection points at. a.row is a
-// position among the rows drawList shows (after the namespace filter and
-// the search query), not an index into a.listRows; this resolves it the
-// same way resource.Draw does. Callers hold a.mu.
+// position among the rows drawList shows (after the namespace filter, the
+// search query and the sort), not an index into a.listRows; this resolves
+// it through the same resource.Visible pipeline Draw orders them by.
+// Callers hold a.mu.
 func (a *App) selectedRowLocked(id string) (listRow, bool) {
 	snap := a.snapshotLocked(id)
+	cols, rows := listTable(id, snap)
+	shown := resource.Visible(cols, rows, a.listQuery, a.sortDrawn)
 	idx := a.row
-	if q := strings.TrimSpace(a.listQuery); q != "" {
-		rows := make([]resource.Row, len(snap.rows))
-		for i, row := range snap.rows {
-			rows[i] = resource.Row{Kind: row.Identity.Kind, Name: row.Name, Cells: row.Cells}
-		}
-		shown := resource.Filter(rows, q)
-		if idx < 0 || idx >= len(shown) {
-			return listRow{}, false
-		}
-		idx = shown[idx]
-	}
-	if idx < 0 || idx >= len(snap.rows) {
+	if idx < 0 || idx >= len(shown) {
 		return listRow{}, false
 	}
-	return snap.rows[idx], true
+	return snap.rows[shown[idx]], true
 }
 
 // namespaceFilteredLocked reports a screen whose rows follow the namespace

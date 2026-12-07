@@ -15,8 +15,9 @@ import (
 // ScrollWith does not move. Both are drawn last and opaque, so the
 // columns scrolling under them do not show through.
 
-// pinnedBody is boardBody for a board with Pinned columns: they lead the
-// table, at their Width, and stay in place as the other columns scroll
+// pinnedBody is boardBody for a board with Pinned columns: they gather at
+// the table's left edge in column order, at their Width, whatever place
+// the columns give them, and stay there as the other columns scroll
 // sideways. A pane too narrow to show restMin of the other columns beside
 // them pins fewer, from the last, so the table never becomes all pinned.
 // A click on a header sorts by its column; a press on a cell, pinned or
@@ -35,14 +36,14 @@ func pinnedBody(c *ui.Context, t *ui.Theme, b Board) (changed, submitted, search
 	// or a drawer resizes, each build asks for one more, so the pins end
 	// planned for the width the pane comes to rest at.
 	room := box.Bounds().W
-	if seen := ui.Local(box, "room", func() float32 { return 0 }); *seen != room {
+	if seen := ui.Local(box, "room", func() float32 { return -1 }); *seen != room {
 		*seen = room
 		c.After(0)
 	}
 	var pinned, rest []int
 	var pinW, restW float32
 	for i, col := range b.Columns {
-		if col.Pinned && len(rest) == 0 && (room == 0 || pinW+col.Width+restMin <= room) {
+		if col.Pinned && (room == 0 || pinW+col.Width+restMin <= room) {
 			pinned = append(pinned, i)
 			pinW += col.Width
 			continue

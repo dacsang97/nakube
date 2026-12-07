@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -115,26 +114,8 @@ func isNumber(value string) bool {
 // ageText rewrites a kubectl age ("44h", "2d3h", "5m30s", "3y") in the
 // app's format (kit.Age): its largest whole unit, days past a day.
 func ageText(value string) (string, bool) {
-	var total time.Duration
-	num := 0
-	digits := false
-	for _, r := range value {
-		switch {
-		case unicode.IsDigit(r):
-			num = num*10 + int(r-'0')
-			digits = true
-		case digits:
-			unit, ok := ageUnits[r]
-			if !ok {
-				return "", false
-			}
-			total += time.Duration(num) * unit
-			num, digits = 0, false
-		default:
-			return "", false
-		}
-	}
-	if digits || total == 0 && value != "0s" {
+	total, ok := parseAge(value)
+	if !ok {
 		return "", false
 	}
 	now := time.Now()

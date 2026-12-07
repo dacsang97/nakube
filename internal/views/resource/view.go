@@ -27,6 +27,12 @@ type List struct {
 	Columns  []string
 	Rows     []Row
 	Selected *int
+	// State, when non-nil, is the table's list state: it carries the sort
+	// the header clicks write, the column layout the user gives the table,
+	// and the row keys the selection follows across re-sorts, exactly as
+	// the inspect screens' — the caller keeps it per tab. Nil draws with a
+	// throwaway state whose sort clicks go nowhere.
+	State    *ui.ListState
 	OnAction func(index int, action string)
 	// Query, when non-nil, shows a search box that filters Rows by any cell
 	// (and name) text, case-insensitively; while filtering, Selected is a
@@ -74,28 +80,32 @@ func rowMatches(row Row, query string) bool {
 }
 
 // Draw paints the list on the shared board (kit.DrawBoard): its header,
-// then the table. It does not load it.
+// then the table. It does not load it. The rows show in Visible's order:
+// the query's matches sorted as the state's sort says, so the caller
+// resolving a selection must order them the same way.
 func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
-	// shown maps table rows to list.Rows; nil means every row, in order.
-	var shown []int
+	query := ""
+	if list.Query != nil {
+		query = *list.Query
+	}
+	state := list.State
+	if state == nil {
+		state = &ui.ListState{Selected: list.Selected}
+	}
+	var order ui.SortOrder
+	if state.Sort != nil {
+		order = *state.Sort
+	}
+	// shown maps table rows to list.Rows.
+	shown := Visible(list.Columns, list.Rows, query, order)
 	empty := list.Empty
-	if list.Query != nil && strings.TrimSpace(*list.Query) != "" {
-		shown = Filter(list.Rows, *list.Query)
-		if len(shown) == 0 && len(list.Rows) > 0 {
-			empty = "No matches"
-		}
+	if strings.TrimSpace(query) != "" && len(shown) == 0 && len(list.Rows) > 0 {
+		empty = "No matches"
 	}
-	count := len(list.Rows)
-	if shown != nil {
-		count = len(shown)
-	}
+	count := len(shown)
 	rowAt := func(row int) int {
-		if shown != nil {
-			return shown[row]
-		}
-		return row
+		return shown[row]
 	}
-	state := &ui.ListState{Selected: list.Selected}
 	board := kit.Board{
 		Title:     list.Title,
 		Err:       list.Err,
@@ -119,7 +129,7 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 	if len(list.Rows) > 0 || !list.Loading {
 		board.Count = kit.Count(count, len(list.Rows))
 	}
-	if list.Selected == nil {
+	if list.State == nil && list.Selected == nil {
 		board.State = nil
 	}
 	sel := kit.DrawBoard(c, t, board)
@@ -402,13 +412,26 @@ func columns(c *ui.Context, t *ui.Theme, list List, rowAt func(int) int, count i
 			}
 		}
 		least := max(measure(title, 600), measure(longest, 0)) + 2*cellPad
-		out[col] = kit.Column{ID: title, Title: title, MinWidth: min(least, maxColumn)}
+		out[col] = kit.Column{ID: title, Title: title, MinWidth: min(least, maxColumn), Sortable: true}
 		if numeric || isAge(title) {
 			out[col].Align = ui.End
+		}
+		if title == "Name" {
+			// The Name column pins at the table's left edge, as the Pods
+			// board's, at the width of the longest name shown, bounded as
+			// theirs. Pinned columns need a Width (pinnedBody).
+			out[col].Pinned = true
+			out[col].Width = min(max(least, pinNameMin), pinNameMax)
 		}
 	}
 	return out
 }
+
+// The pinned Name column's width bounds, the Pods board's.
+const (
+	pinNameMin float32 = 220
+	pinNameMax float32 = 400
+)
 
 // sampleRows bounds how many rows columns reads to size them; maxColumn is
 // the widest a column asks to be for its longest token.

@@ -138,12 +138,12 @@ func drawPods(width int) *ui.Tester {
 
 func TestNarrowTableScrollsSidewaysToLastColumn(t *testing.T) {
 	// The columns fit their values, so only a pane narrower than their
-	// least widths scrolls.
+	// least widths scrolls. The pinned Name leads at the left edge.
 	const width = 380
 	tt := drawPods(width)
-	first, ok := tt.Find("Namespace")
+	first, ok := tt.Find("Name")
 	if !ok || first.X >= 16 {
-		t.Fatalf("first column header at %v ok=%v, want at the left edge", first, ok)
+		t.Fatalf("pinned Name header at %v ok=%v, want at the left edge", first, ok)
 	}
 	if age, ok := tt.Find("Age"); ok && age.W > 0 && age.X < width {
 		t.Fatalf("last column visible before scrolling: %v", age)
@@ -154,11 +154,37 @@ func TestNarrowTableScrollsSidewaysToLastColumn(t *testing.T) {
 		t.Fatalf("last column not visible after scrolling right: %v ok=%v", age, ok)
 	}
 	if ns, _ := tt.Find("Namespace"); ns.W > 0 && ns.X+ns.W > 0 {
-		t.Fatalf("first column did not scroll away: %v", ns)
+		t.Fatalf("Namespace did not scroll away: %v", ns)
 	}
 	// Age is right-aligned, header and value alike.
 	if cell, ok := tt.Find("5d"); !ok || math.Abs(float64(cell.X+cell.W-age.X-age.W)) > 0.5 {
 		t.Fatalf("rows lost sync with header: header %v cell %v", age, cell)
+	}
+}
+
+func TestPinnedNameStaysAtTheLeftEdgeWhenScrolled(t *testing.T) {
+	tt := drawPods(640)
+	before, ok := tt.Find("Name")
+	if !ok || before.X >= 16 {
+		t.Fatalf("pinned Name header at %v ok=%v, want at the left edge", before, ok)
+	}
+	cellBefore, ok := tt.Find("web-1")
+	if !ok || cellBefore.X >= 16 {
+		t.Fatalf("pinned Name cell at %v ok=%v, want at the left edge", cellBefore, ok)
+	}
+	tt.Scroll(200, 100, 100, 0)
+	after, ok := tt.Find("Name")
+	if !ok || after.X != before.X {
+		t.Fatalf("pinned Name header moved to %v from %v", after, before)
+	}
+	cellAfter, ok := tt.Find("web-1")
+	if !ok || cellAfter.X != cellBefore.X {
+		t.Fatalf("pinned Name cell moved to %v from %v", cellAfter, cellBefore)
+	}
+	// Namespace, not pinned, scrolled left under the pin.
+	ns, ok := tt.Find("Namespace")
+	if !ok || ns.X >= 230 {
+		t.Fatalf("Namespace did not scroll: %v ok=%v", ns, ok)
 	}
 }
 
@@ -171,8 +197,8 @@ func TestPodsColumnsFitAt1100WithoutScrolling(t *testing.T) {
 		}
 	}
 	tt.Scroll(300, 100, 2000, 0)
-	if ns, _ := tt.Find("Namespace"); ns.X >= 16 || ns.W == 0 {
-		t.Fatalf("table scrolled although it fits: %v", ns)
+	if name, _ := tt.Find("Name"); name.X >= 16 || name.W == 0 {
+		t.Fatalf("table scrolled although it fits: %v", name)
 	}
 }
 
@@ -197,7 +223,7 @@ func TestServicesTableBreaksOnlyBetweenItems(t *testing.T) {
 	sel := 0
 	tt := ui.NewTester(func(c *ui.Context) {
 		Draw(c, c.Theme(), List{Title: "Services", Columns: cols, Rows: rows, Selected: &sel})
-	}, 640, 400)
+	}, 820, 400)
 	line, ok := tt.Find("kube-dns")
 	if !ok {
 		t.Fatalf("no kube-dns in %v", tt.Texts())
