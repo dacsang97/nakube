@@ -214,9 +214,13 @@ jobs:
             build/"$TARGET"/*.tar.gz
             build/"$TARGET"/*.delta
             build/"$TARGET"/update-*.json
-            build/"$TARGET"/install.sh
-            build/"$TARGET"/install.ps1
           )
+          for installer in install.sh install.ps1; do
+            installer_path=build/"$TARGET"/"$installer"
+            if [ -f "$installer_path" ]; then
+              files+=("$installer_path")
+            fi
+          done
           ((${#files[@]} > 0))
           cp "${files[@]}" release-artifacts/
       - uses: actions/upload-artifact@v7
