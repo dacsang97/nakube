@@ -126,6 +126,10 @@ jobs:
 
   package:
     needs: prepare
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.tag != ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     environment: desktop-release
@@ -231,6 +235,10 @@ jobs:
 
   publish:
     needs: [prepare, package]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.package.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: desktop-release
