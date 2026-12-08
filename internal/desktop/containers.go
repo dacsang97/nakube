@@ -163,7 +163,7 @@ func mountsProp(mounts []corev1.VolumeMount) kit.Prop {
 	}}
 }
 
-// resourceText is "CPU: 100 mCPU, Memory: 128.0 Mi", in the app's units
+// resourceText is "CPU: 0.1, Memory: 128.0 Mi", in the app's units
 // (kit.MilliText, kit.ByteText), with dashes for what is not set.
 func resourceText(list corev1.ResourceList) string {
 	cpu, mem := dash, dash

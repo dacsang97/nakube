@@ -52,9 +52,9 @@ func TestPodsScreenIsInspect(t *testing.T) {
 func TestDrawPodsShowsUsageAndFilter(t *testing.T) {
 	a := podsApp(noUsage)
 	a.current = "dev"
-	a.podUsage = map[string]cluster.PodUsage{"shop/web": {CPUMilli: 302, MemoryBytes: 1 << 30}}
+	a.podUsage = map[string]cluster.PodUsage{"shop/web": {CPUMilli: 1, MemoryBytes: 1 << 30}}
 	tt := ui.NewTester(func(c *ui.Context) { a.drawPods(c, c.Theme()) }, 1600, 500)
-	if !tt.HasText("302 mCPU") || !tt.HasText("1.0 Gi") || !tt.HasText("N/A") {
+	if !tt.HasText("0.001") || !tt.HasText("1.0 Gi") || !tt.HasText("N/A") {
 		t.Fatalf("usage not drawn %v", tt.Texts())
 	}
 	a.catalogNamespaces = map[string][]string{"dev": {"ops"}}

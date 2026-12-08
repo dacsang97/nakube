@@ -11,10 +11,11 @@ type Column struct {
 	ID, Title       string
 	Width, MinWidth float32
 	Sortable        bool
-	Align           ui.Align
 	// Pinned keeps the column at the table's left edge while the others
 	// scroll sideways under it, as the name and status of a row, so they
-	// always show. Pinned columns lead and have a Width (pinnedBody).
+	// always show. Pinned columns gather at the edge in column order,
+	// ahead of the rest whatever their place, and have a Width
+	// (pinnedBody).
 	Pinned bool
 }
 
@@ -353,6 +354,13 @@ func boardBody(c *ui.Context, b Board) (changed, submitted, search bool) {
 	if b.State != nil {
 		selected = b.State.Selected
 	}
+	// mygo's Table reports Changed for a sortable header's click as for a
+	// new choice; only the choice is the board's. Compare the selection
+	// around the build to tell them apart.
+	before := -2
+	if selected != nil {
+		before = *selected
+	}
 	table := ui.Table(c, b.State, tableColumns(b.Columns), b.Rows, func(row, col int) {
 		if b.Cell == nil {
 			return
@@ -361,6 +369,9 @@ func boardBody(c *ui.Context, b Board) (changed, submitted, search bool) {
 		changed = changed || pick.Changed
 		submitted = submitted || pick.Activated
 	}).Grow(1).MinWidth(0).FillHeight()
+	if selected != nil && *selected == before {
+		return changed, submitted || table.Submitted(), tableKeys(table, b.focus, 0)
+	}
 	return changed || table.Changed(), submitted || table.Submitted(), tableKeys(table, b.focus, 0)
 }
 
@@ -408,7 +419,6 @@ func tableColumns(cols []Column) []ui.TableColumn {
 			Width:    col.Width,
 			MinWidth: col.MinWidth,
 			Sortable: col.Sortable,
-			Align:    col.Align,
 		}
 	}
 	return out

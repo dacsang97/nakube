@@ -54,8 +54,8 @@ func columns() []kit.Column {
 		{ID: ColMemory, Title: "Memory", MinWidth: 56, Sortable: true},
 		{ID: ColVersion, Title: "Version", MinWidth: 56, Sortable: true},
 		{ID: ColConditions, Title: "Conditions", MinWidth: 184, Sortable: true},
-		{ID: ColTaints, Title: "Taints", Width: 60, Align: ui.End, Sortable: true},
-		{ID: ColAge, Title: "Age", Width: 52, Align: ui.End, Sortable: true},
+		{ID: ColTaints, Title: "Taints", Width: 60, Sortable: true},
+		{ID: ColAge, Title: "Age", Width: 52, Sortable: true},
 	}
 }
 

@@ -100,7 +100,7 @@ func TestPodMetricsCollectingUntilCovered(t *testing.T) {
 	if len(notes) != 2 || !strings.HasSuffix(notes[0], " of 5\u00a0min") {
 		t.Fatalf("collecting notes = %q, want one per chart over 5 min: %v", notes, texts)
 	}
-	if !slices.Contains(texts, "9 mCPU") || !slices.Contains(texts, "50.0 Mi") {
+	if !slices.Contains(texts, "0.009") || !slices.Contains(texts, "50.0 Mi") {
 		t.Fatalf("legends lost the latest values: %v", texts)
 	}
 	podReadingsAt(a, now, 90*time.Second, 60*time.Second, 30*time.Second, 0)

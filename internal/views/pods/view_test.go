@@ -37,7 +37,7 @@ func TestDrawColumnsAndValues(t *testing.T) {
 	tt, _ := drawn(t, page, func(string, string, string) {})
 	for _, want := range []string{
 		"Name", "Namespace", "Containers", "CPU", "Memory", "Restarts", "Controlled By", "Node", "QoS", "Age", "Status",
-		"302 mCPU", "1.5 Gi", "N/A", "ReplicaSet", "node-a", "Burstable", "Completed", "Running",
+		"0.302", "1.5 Gi", "N/A", "ReplicaSet", "node-a", "Burstable", "Completed", "Running",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %v", want, tt.Texts())
@@ -133,9 +133,9 @@ func TestContainerIndicatorsWrapWithoutHidingFailures(t *testing.T) {
 }
 
 // The Pods table keeps 34px rows though its links' hit areas are 40px,
-// right-aligns its numbers under their headers, and shows a 25-character
+// left-aligns its numbers under their headers, and shows a 25-character
 // name whole at 1568 wide.
-func TestPodsTableCompactRowsRightNumbersWholeNames(t *testing.T) {
+func TestPodsTableCompactRowsLeftAlignedValuesWholeNames(t *testing.T) {
 	const long = "demo-web-5d46f8b9c7-x2k4p"
 	yes := true
 	owned := func(p *corev1.Pod) {
@@ -153,10 +153,10 @@ func TestPodsTableCompactRowsRightNumbersWholeNames(t *testing.T) {
 	if h := second.Y - first.Y; h < 32 || h > 36 {
 		t.Fatalf("rows are %vpx apart, want 34±2", h)
 	}
-	for _, pair := range [][2]string{{"CPU", "302 mCPU"}, {"Memory", "64.0 Mi"}, {"Restarts", "0"}, {"Age", "0s"}} {
+	for _, pair := range [][2]string{{"CPU", "0.302"}, {"Memory", "64.0 Mi"}, {"Restarts", "0"}, {"Age", "0s"}, {"Controlled By", "ReplicaSet"}} {
 		head, cell := mustRect(t, tt, pair[0]), mustRect(t, tt, pair[1])
-		if d := (head.X + head.W) - (cell.X + cell.W); d < -0.5 || d > 0.5 {
-			t.Errorf("%s: value %q ends at %v, header at %v: not right-aligned", pair[0], pair[1], cell.X+cell.W, head.X+head.W)
+		if d := head.X - cell.X; d < -0.5 || d > 0.5 {
+			t.Errorf("%s: value %q starts at %v, header at %v: not left-aligned", pair[0], pair[1], cell.X, head.X)
 		}
 	}
 	lone := ui.NewTester(func(c *ui.Context) {
@@ -164,6 +164,29 @@ func TestPodsTableCompactRowsRightNumbersWholeNames(t *testing.T) {
 	}, 1000, 100)
 	if want := mustRect(t, lone, "measure").W; second.W+0.5 < want {
 		t.Fatalf("name is %vpx wide, its text needs %v: cut", second.W, want)
+	}
+}
+
+func TestPodsReorderAndResizeName(t *testing.T) {
+	page := Build([]*corev1.Pod{pod("demo-pod")}, nil, "", "", false)
+	state := ui.ListState{}
+	tt := ui.NewTester(func(c *ui.Context) {
+		Draw(c, c.Theme(), page, nil, nil, &state, false, t0, nil, nil)
+	}, 1568, 600)
+	drag := func(x, y, dx float32) {
+		tt.Press(x, y)
+		tt.Move(x+dx, y)
+		tt.Release(x+dx, y)
+	}
+	cpu := mustRect(t, tt, "CPU")
+	drag(cpu.X+2, cpu.Y+cpu.H/2, 60)
+	if memory, cpu := mustRect(t, tt, "Memory"), mustRect(t, tt, "CPU"); memory.X >= cpu.X {
+		t.Fatalf("CPU did not move after Memory: CPU %v, Memory %v", cpu, memory)
+	}
+	ns := mustRect(t, tt, "Namespace")
+	drag(ns.X-12, ns.Y+ns.H/2, 35)
+	if got := mustRect(t, tt, "Namespace").X; got != ns.X+35 {
+		t.Fatalf("resizing Name moved Namespace to %v, want %v", got, ns.X+35)
 	}
 }
 

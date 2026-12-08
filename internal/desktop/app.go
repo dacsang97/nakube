@@ -192,31 +192,33 @@ type App struct {
 	drawerFocused bool
 	// drawerBack is whether Alt+← asked the drawer to go back in this
 	// build (drawerBackKeys).
-	drawerBack        bool
-	listID            string
-	listLoading       bool
-	listErr           string
-	listNotice        string
-	listCols          []string
-	listRows          []listRow
-	listQuery         string
-	listFilter        int
-	listSort          ui.SortOrder
-	listColumns       ui.TableLayout
-	listKey           string
-	listState         ui.ListState
-	detailPanel       *shellDetailPanel
-	detailPanelOpen   bool
-	detailCopiedKey   string
-	detailCopiedUntil time.Time
-	catalogLoaded     bool
-	catalogFiles      []string
-	catalogKinds      map[string]string
-	catalogDefault    string
-	catalogErr        string
-	catalogBusy       bool
-	catalogPasteOpen  bool
-	catalogPaste      string
+	drawerBack         bool
+	listID             string
+	listLoading        bool
+	listErr            string
+	listNotice         string
+	listCols           []string
+	listRows           []listRow
+	listQuery          string
+	listFilter         int
+	listSort           ui.SortOrder
+	sortDrawn          ui.SortOrder
+	listColumns        ui.TableLayout
+	savedColumnLayouts map[string]ui.TableLayout
+	listKey            string
+	listState          ui.ListState
+	detailPanel        *shellDetailPanel
+	detailPanelOpen    bool
+	detailCopiedKey    string
+	detailCopiedUntil  time.Time
+	catalogLoaded      bool
+	catalogFiles       []string
+	catalogKinds       map[string]string
+	catalogDefault     string
+	catalogErr         string
+	catalogBusy        bool
+	catalogPasteOpen   bool
+	catalogPaste       string
 
 	mobileAddress string
 	mobileErr     string

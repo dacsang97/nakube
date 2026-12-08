@@ -1,12 +1,11 @@
 package resource
 
 import (
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	kit "github.com/dacsang97/nakube/internal/ui"
 )
@@ -56,12 +55,16 @@ func cell(c *ui.Context, t *ui.Theme, title, value string, on bool) {
 }
 
 // display is a value as the table shows it: "<none>" and blanks as a dash,
-// ages in the app's format.
+// ages in the app's format, and CPU quantities in decimal cores.
 func display(title, value string) string {
 	value = strings.TrimSpace(value)
 	switch {
 	case value == "" || value == "<none>" || value == "<unset>":
 		return dash
+	case strings.EqualFold(title, "CPU"):
+		if cpu, err := resource.ParseQuantity(value); err == nil {
+			return kit.CPUText(cpu.AsApproximateFloat64())
+		}
 	case isAge(title):
 		if age, ok := ageText(value); ok {
 			return age
@@ -107,34 +110,11 @@ func isAge(title string) bool {
 	return false
 }
 
-func isNumber(value string) bool {
-	_, err := strconv.ParseFloat(value, 64)
-	return err == nil
-}
-
 // ageText rewrites a kubectl age ("44h", "2d3h", "5m30s", "3y") in the
 // app's format (kit.Age): its largest whole unit, days past a day.
 func ageText(value string) (string, bool) {
-	var total time.Duration
-	num := 0
-	digits := false
-	for _, r := range value {
-		switch {
-		case unicode.IsDigit(r):
-			num = num*10 + int(r-'0')
-			digits = true
-		case digits:
-			unit, ok := ageUnits[r]
-			if !ok {
-				return "", false
-			}
-			total += time.Duration(num) * unit
-			num, digits = 0, false
-		default:
-			return "", false
-		}
-	}
-	if digits || total == 0 && value != "0s" {
+	total, ok := parseAge(value)
+	if !ok {
 		return "", false
 	}
 	now := time.Now()

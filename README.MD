@@ -42,6 +42,8 @@ One tab per screen. A click opens a preview and replaces the previous one. A dou
 
 The Pods list shows these columns: Name, Namespace, Containers, CPU, Memory, Restarts, Controlled By, Node, QoS, Age, and Status. Each column but Containers sorts. CPU and memory come from metrics-server every 15 seconds while the list is shown, and read N/A when it has no sample. Status uses the conventional synthesized pod status. Controlled By and Node open their Workloads or Nodes row in a pinned tab; an owner of another kind, as a custom resource, is plain text.
 
+CPU usage is displayed in decimal cores, without a suffix in table cells: for example, 184 millicores is `0.184`.
+
 Owner and Node links support Tab focus and Enter or Space activation, with a visible focus outline and at least a 40×40 desktop hit area. Container indicators wrap within their column rather than hiding additional containers. Loading uses the same table columns and horizontal scrolling as the inventory.
 
 Pod details list each regular and init container's environment in manifest order, including plain values, all `valueFrom` references, and `envFrom` sources without resolving Secret data. For Pods owned by a Deployment, StatefulSet, DaemonSet, or CronJob (including ReplicaSet and Job ownership chains), the drawer can add plain values directly and edit or remove existing entries on the owning pod template, triggering the normal rollout. Standalone Pods stay read-only because Kubernetes does not allow changing their live environment.

@@ -44,7 +44,7 @@ func (a *App) drawPods(c *ui.Context, t *ui.Theme) {
 	for i, row := range page.Rows {
 		keys[i] = row.Key
 	}
-	a.bindList(keys)
+	a.bindList("pods", keys)
 	// A Controlled By or Node link chooses its row and opens the linked
 	// object over that pod in the drawer, so Back returns to the pod.
 	var link cluster.Identity
@@ -60,7 +60,7 @@ func (a *App) drawPods(c *ui.Context, t *ui.Theme) {
 	case selection.Valid && (selection.Changed || selection.Submitted):
 		a.openResource(page.Rows[selection.Index].Identity)
 	}
-	a.finishInspect(keys)
+	a.finishInspect("pods", keys)
 }
 
 // drawPodPortForwards is the pod drawer's Port Forwards: each declared TCP
