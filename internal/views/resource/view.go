@@ -140,13 +140,9 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 	return sel
 }
 
-// ActionBar paints every allowed action of the row's kind for the details
-// drawer's header, as Lens's top-right icons, in Actions' order and its
-// groups: inspect (Logs, Exec), change in the cluster, Edit (the "yaml"
-// action), then the destructive ones in red. GroupGap separates the
-// groups, WideGap the destructive one. The label is each icon's tooltip.
-// It draws nothing when no action is allowed.
-func ActionBar(c *ui.Context, t *ui.Theme, list List, index int) {
+// ActionBar draws the allowed drawer actions within width, reserving a
+// More button when the full action set does not fit.
+func ActionBar(c *ui.Context, t *ui.Theme, list List, index int, width float32) {
 	if index < 0 || index >= len(list.Rows) {
 		return
 	}
@@ -154,34 +150,90 @@ func ActionBar(c *ui.Context, t *ui.Theme, list List, index int) {
 	if len(names) == 0 {
 		return
 	}
-	const gap = 4
-	ui.Row(c).Gap(gap).Wrap().AlignItems(ui.Center).MinWidth(0).Label("Actions").Children(func() {
+	const size, gap = 26, 4
+	inline := len(names)
+	var used float32
+	for i := range names {
+		used += size + drawerActionGap(names, i, gap)
+	}
+	if used > width {
+		inline, used = 0, size // More
 		for i, action := range names {
-			if i > 0 && actionGroup(action) != actionGroup(names[i-1]) {
-				// The row's gap sits on both sides of the spacer.
-				space := GroupGap
-				if actionGroup(action) == groupDestroy {
-					space = WideGap
-				}
-				ui.Box(c).Width(space - 2*gap).Height(1).Shrink(0)
+			next := used + size + gap + drawerActionGap(names, i, gap)
+			if Destructive(action) || next > width {
+				break
 			}
-			var icon *ui.SVG
-			if list.Icons != nil {
-				icon = list.Icons(ActionIcon(action))
+			inline, used = i+1, next
+		}
+	}
+	invoke := func(action string) {
+		if list.OnAction != nil {
+			list.OnAction(index, action)
+		}
+	}
+	icons := list.Icons
+	if icons == nil {
+		icons = kit.Icon
+	}
+	ui.Row(c).Gap(gap).AlignItems(ui.Center).Shrink(0).Label("Actions").Children(func() {
+		for i, action := range names[:inline] {
+			if extra := drawerActionGap(names, i, gap) - gap; extra > 0 {
+				ui.Box(c).Width(extra - gap).Height(1).Shrink(0)
 			}
-			label := actionLabel(action)
-			if action == "yaml" {
-				label = "Edit"
-			}
-			b := kit.ActionButton(c, t, icon, label, Destructive(action), false)
+			icon := icons(ActionIcon(action))
+			b := drawerActionButton(c.Key(action), t, icon, drawerActionLabel(action), Destructive(action), size)
 			if tip, ok := actionTips[action]; ok {
 				b.Tooltip(tip)
 			}
-			if b.Clicked() && list.OnAction != nil {
-				list.OnAction(index, action)
+			if b.Clicked() {
+				invoke(action)
 			}
 		}
+		if inline < len(names) {
+			drawerActionButton(c.Key("overflow"), t, kit.Icon(lucide.Ellipsis), "More actions", false, size).PopoverMenuButton(func(m *ui.Menu) {
+				for _, action := range names[inline:] {
+					if m.Item(drawerActionLabel(action)).Chosen() {
+						invoke(action)
+					}
+				}
+			})
+		}
 	})
+}
+
+func drawerActionGap(names []string, i int, gap float32) float32 {
+	if i == 0 {
+		return 0
+	}
+	if actionGroup(names[i]) == actionGroup(names[i-1]) {
+		return gap
+	}
+	if actionGroup(names[i]) == groupDestroy {
+		return WideGap
+	}
+	return GroupGap
+}
+
+func drawerActionLabel(action string) string {
+	if action == "yaml" {
+		return "Edit"
+	}
+	return actionLabel(action)
+}
+
+func drawerActionButton(c *ui.Context, t *ui.Theme, icon *ui.SVG, label string, danger bool, size float32) ui.Element {
+	b := ui.Button(c, "").Size(size, size).Shrink(0).Padding(0).Radius(4).
+		AlignItems(ui.Center).Justify(ui.Center).Border(0, ui.Transparent).
+		Background(ui.Transparent).FocusRing(true).Label(label).Tooltip(label)
+	if b.Hovered() || b.Pressed() {
+		b.Background(t.SurfacePressed)
+	}
+	color := t.Text
+	if danger {
+		color = t.Danger
+	}
+	b.Children(func() { ui.Icon(c, icon).Size(14, 14).TextColor(color) })
+	return b
 }
 
 // Allowed keeps the actions allow accepts; a nil allow keeps all.

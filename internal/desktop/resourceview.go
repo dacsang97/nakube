@@ -262,16 +262,16 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 	d := detailDensity(width)
 	panel := rightPanel(c, t, "Resource details", width)
 	panel.Children(func() {
-		ui.Row(c).Shrink(0).MinHeight(sideTitleH).Padding(4, 8, 4, 8).Gap(4).AlignItems(ui.Center).Wrap().Background(tabInactive(t)).Label("Detail header").Children(func() {
-			// The title keeps the width of its whole text (up to the
-			// header's); where the actions do not fit beside it they wrap
-			// to a line of their own.
-			title := navTitle(id)
-			need := titleWidth(c, title)
-			if depth > 1 {
-				need += 30
-			}
-			titleRow := ui.Row(c).Grow(1).MinWidth(min(need, width-16)).Gap(4).AlignItems(ui.Center)
+		const inset, gap, buttonWidth, titleReserve = 8, 4, 26, 112
+		title := navTitle(id)
+		reserve := min(titleWidth(c, title), titleReserve)
+		if depth > 1 {
+			reserve += buttonWidth + gap
+		}
+		// Include the panel border and reserve Close plus its group gap.
+		actionWidth := width - 2 - 2*inset - gap - reserve - buttonWidth - resource.WideGap
+		ui.Row(c).Shrink(0).MinHeight(sideTitleH).Padding(4, inset, 4, inset).Gap(gap).AlignItems(ui.Center).Background(tabInactive(t)).Label("Detail header").Children(func() {
+			titleRow := ui.Row(c).Grow(1).MinWidth(0).Gap(gap).AlignItems(ui.Center)
 			titleRow.Children(func() {
 				if depth > 1 && panelHeaderButton(c, t, "Back", lucide.ChevronLeft, false).Clicked() {
 					a.focusList = true // the button, which had it, goes
@@ -281,8 +281,8 @@ func (a *App) drawResourceDrawer(c *ui.Context, t *ui.Theme, screen string) {
 			})
 			// The object's actions in their groups (resource.ActionBar), then
 			// Close at the far right.
-			ui.Row(c).Gap(resource.WideGap).AlignItems(ui.Center).MinWidth(0).Children(func() {
-				resource.ActionBar(c, t, a.detailList(row), 0)
+			ui.Row(c).Gap(resource.WideGap).AlignItems(ui.Center).Shrink(0).Children(func() {
+				resource.ActionBar(c, t, a.detailList(row), 0, actionWidth)
 				if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
 					a.focusList = true
 					a.navClear()

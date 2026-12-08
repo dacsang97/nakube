@@ -120,10 +120,9 @@ func TestTabCloseSelectsNeighbour(t *testing.T) {
 	}
 }
 
-// A 25-character pod name in the drawer title at 1100 wide is not cut,
-// and copying it leaves the title where and as wide as it was.
-func TestDrawerTitleWholeAt1100(t *testing.T) {
-	const name = "demo-web-5d46f8b9c7-x2k4p"
+// Long names yield to the toolbar without changing the copied resource name.
+func TestDrawerLongTitleAt1100(t *testing.T) {
+	const name = "vectorize-ai-worker-rs-ght-app-extremely-long-5d46f8b9c7-x2k4p"
 	a, tt := podDetailApp(t, 0, 1100, 720)
 	a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Pod", Object: &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name, UID: "p25"},
@@ -133,13 +132,20 @@ func TestDrawerTitleWholeAt1100(t *testing.T) {
 	a.pushResource(mustIdentity("Pod", "prod", name))
 	tt.Frame()
 	title := mustFind(t, tt, "Pod: "+name)
-	if want := textWidth(t, "Pod: "+name, 13, 650); title.W+0.5 < want {
-		t.Fatalf("title is %vpx wide, its text needs %v: cut", title.W, want)
+	if want := textWidth(t, "Pod: "+name, 13, 650); title.W >= want {
+		t.Fatalf("long title did not yield to the toolbar: %v", title)
+	}
+	first := mustFind(t, tt, "Logs")
+	if title.X+title.W > first.X || title.Y+title.H <= first.Y || first.Y+first.H <= title.Y {
+		t.Fatalf("title %v does not fit beside actions %v", title, first)
 	}
 	if err := tt.Click("Pod: " + name); err != nil {
 		t.Fatal(err)
 	}
 	mustFind(t, tt, "Copied")
+	if got := tt.Clipboard(); got != name {
+		t.Fatalf("clipboard = %q, want %q", got, name)
+	}
 	if after := mustFind(t, tt, "Pod: "+name); after != title {
 		t.Fatalf("title moved from %v to %v on copy", title, after)
 	}
@@ -260,14 +266,12 @@ func overlaps(a, b ui.Rect) bool {
 }
 
 // The copy acknowledgement stays on the title's line and covers none of
-// the header's buttons, whether they share the title's line (1568) or
-// wrapped under it (1100); the title never moves for it.
+// the header's buttons at either window width; the title never moves.
 func TestCopiedFeedbackNeverCoversActions(t *testing.T) {
 	for _, tc := range []struct {
-		w       int
-		name    string
-		oneLine bool // the buttons share the title's line
-	}{{1100, "demo-web-5d46f8b9c7-x2k4p", false}, {1568, "web-abc-1", true}} {
+		w    int
+		name string
+	}{{1100, "demo-web-5d46f8b9c7-x2k4p"}, {1568, "web-abc-1"}} {
 		w, name := tc.w, tc.name
 		a, tt := podDetailApp(t, 0, w, 720)
 		a.onWatch(cluster.WatchEvent{Type: "add", Kind: "Pod", Object: &corev1.Pod{
@@ -279,8 +283,8 @@ func TestCopiedFeedbackNeverCoversActions(t *testing.T) {
 		tt.Frame()
 		title := mustFind(t, tt, "Pod: "+name)
 		closeBtn := mustFind(t, tt, "Close details")
-		if same := closeBtn.Y < title.Y+title.H && title.Y < closeBtn.Y+closeBtn.H; same != tc.oneLine {
-			t.Fatalf("at %d: buttons on the title's line = %v, want %v (title %v, Close %v)", w, same, tc.oneLine, title, closeBtn)
+		if closeBtn.Y >= title.Y+title.H || title.Y >= closeBtn.Y+closeBtn.H {
+			t.Fatalf("at %d: title %v and Close %v are not on the same line", w, title, closeBtn)
 		}
 		if err := tt.Click("Pod: " + name); err != nil {
 			t.Fatal(err)

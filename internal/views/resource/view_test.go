@@ -53,6 +53,49 @@ func TestHeaderActionsAreSeparatedFromBodyActions(t *testing.T) {
 	}
 }
 
+func TestActionBarFitsAllowedActionsAtWidthBoundary(t *testing.T) {
+	width := float32(68) // two 26px controls and the 16px destructive gap
+	allowed := true
+	var calls []string
+	tt := ui.NewTester(func(c *ui.Context) {
+		ActionBar(c, c.Theme(), List{
+			Rows:     []Row{{Kind: "Pod", Name: "web"}},
+			Allow:    func(action string) bool { return allowed && (action == "logs" || action == "delete") },
+			OnAction: func(_ int, action string) { calls = append(calls, action) },
+		}, 0, width)
+	}, 400, 200)
+	logs, logsOK := tt.Find("Logs")
+	del, deleteOK := tt.Find("Delete")
+	if !logsOK || !deleteOK || del.X < logs.X+logs.W || del.X+del.W > logs.X+width {
+		t.Fatalf("allowed actions did not fit inline: Logs=%v Delete=%v", logs, del)
+	}
+	width--
+	tt.Frame()
+	if _, found := tt.Find("Delete"); found {
+		t.Fatal("Delete still inline below the fit threshold")
+	}
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := tt.Find("Exec"); found {
+		t.Fatal("disallowed Exec appeared in More")
+	}
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(calls, []string{"delete"}) {
+		t.Fatalf("overflow invoked %v, want only delete once", calls)
+	}
+	allowed = false
+	tt.Frame()
+	if _, found := tt.Find("More actions"); found {
+		t.Fatal("empty action set rendered More")
+	}
+	if _, found := tt.Find("Logs"); found {
+		t.Fatal("empty action set rendered Logs")
+	}
+}
+
 func TestFilterMatchesAnyCellCaseInsensitively(t *testing.T) {
 	rows := []Row{
 		{Name: "web-1", Cells: []string{"default", "web-1", "Running"}},

@@ -368,15 +368,15 @@ func TestDrawerLaysOutForItsOwnWidth(t *testing.T) {
 }
 
 func TestDrawerHeaderIconsWithTooltips(t *testing.T) {
-	_, tt := podDetailApp(t, 300, 1280, 900)
+	_, tt := podDetailApp(t, 560, 1568, 900)
 	drawer := mustFind(t, tt, "Resource details")
 	for _, label := range podActionLabels {
 		r := mustFind(t, tt, label)
-		if r.W != kit.IconCell || r.H != kit.IconCell {
-			t.Fatalf("%q is %v×%v, want an icon-only %d cell", label, r.W, r.H, kit.IconCell)
+		if r.W != 26 || r.H != 26 {
+			t.Fatalf("%q is %v×%v, want a 26×26 icon control", label, r.W, r.H)
 		}
 		if r.X < drawer.X || r.X+r.W > drawer.X+drawer.W {
-			t.Fatalf("%q at %v spills out of the 300px drawer %v", label, r, drawer)
+			t.Fatalf("%q at %v spills out of the drawer %v", label, r, drawer)
 		}
 	}
 	for _, label := range podActionLabels {
@@ -596,6 +596,66 @@ func TestDrawerHeaderActionOrder(t *testing.T) {
 	assertOrder("Deployment",
 		[]string{"Logs", "Scale", "Restart", "Edit", "Delete", "Close details"},
 		map[string]float32{"Scale": resource.GroupGap, "Edit": resource.GroupGap, "Delete": resource.WideGap, "Close details": resource.WideGap})
+}
+
+func TestDrawerToolbarOverflow(t *testing.T) {
+	a, tt := podDetailApp(t, 300, 800, 720)
+	a.pushResource(mustIdentity("Deployment", "prod", "web"))
+	a.pushResource(mustIdentity("Pod", "prod", "web-abc-1"))
+	tt.Frame()
+
+	header := mustFind(t, tt, "Detail header")
+	back := mustFind(t, tt, "Back")
+	if header.W > 300 {
+		t.Fatalf("expected a constrained drawer, got %v", header)
+	}
+	title := mustFind(t, tt, "Pod: web-abc-1")
+	more := mustFind(t, tt, "More actions")
+	close := mustFind(t, tt, "Close details")
+	for _, r := range []ui.Rect{back, title, more, close} {
+		if r.Y+r.H/2 < header.Y || r.Y+r.H/2 > header.Y+header.H || r.X+r.W > header.X+header.W {
+			t.Fatalf("control %v outside header %v", r, header)
+		}
+	}
+	if back.X+back.W > title.X || title.X+title.W > more.X || more.X+more.W > close.X {
+		t.Fatalf("overlapping header controls: Back=%v title=%v More=%v Close=%v", back, title, more, close)
+	}
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatal(err)
+	}
+	mustFind(t, tt, "Delete")
+	if _, ok := tt.Find("Force Delete"); ok {
+		t.Fatal("overflow exposes an action the drawer does not allow")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	mustFind(t, tt, "Pod: web-abc-1")
+	if _, ok := tt.Find("Delete"); ok {
+		t.Fatal("Escape did not dismiss overflow")
+	}
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	if _, open := a.ConfirmIdentity(); !open {
+		t.Fatal("overflow Delete did not open the normal confirmation")
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if _, open := a.ConfirmIdentity(); open {
+		t.Fatal("confirmation remained open after Cancel")
+	}
+
+	a.detailWidth = 560
+	tt.SetSize(1568, 720)
+	tt.Frame()
+	mustFind(t, tt, "Delete")
+	if _, ok := tt.Find("More actions"); ok {
+		t.Fatal("overflow remains visible with room for all actions")
+	}
 }
 
 // The header has no Copy button: clicking the title copies the object's

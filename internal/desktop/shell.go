@@ -50,7 +50,7 @@ const (
 //     its message. Below 420 a 140px key column leaves values too little.
 //   - 420 and up: a 140px key column, insets 16.
 //   - the header's actions are icons at every width (Lens's icon row), the
-//     label their tooltip; they wrap under the title when the row is full.
+//     label their tooltip; the resource drawer uses More when they do not fit.
 //   - height: the header is pinned and only the page scrolls, so the
 //     actions and X stay in reach in a short window.
 const (
@@ -191,8 +191,7 @@ func (a *App) copyTitle(c *ui.Context, t *ui.Theme, row ui.Element, icon *ui.SVG
 	feedback := copyNone
 	if a.detailCopiedKey == key && c.Now().Before(a.detailCopiedUntil) {
 		// The free stretch of the title's row after the title, as the last
-		// frame laid them out: before the buttons, or to the line's end
-		// where they wrapped below.
+		// frame laid them out, up to the end of the title's row.
 		r, tb := row.Bounds(), b.Bounds()
 		feedback = copyFeedback(r.X+r.W-(tb.X+tb.W), copyChipWidth(c))
 	}
