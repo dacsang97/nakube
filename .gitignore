@@ -5,6 +5,8 @@ mygo_windows_*.syso
 *.p12
 *.pfx
 *.mobileprovision
+.release-keys/
+mygo-update.key
 
 ios/**/xcuserdata/
 *.xcuserstate
@@ -13,7 +15,6 @@ DerivedData/
 
 .DS_Store
 /dist/
-/docs/
 
 # local planning notes and test harness
 plans/

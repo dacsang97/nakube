@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/v17.6.0/schemas/config.json",
+  "separate-pull-requests": true,
+  "packages": {
+    ".": {
+      "release-type": "go",
+      "package-name": "desktop",
+      "initial-version": "0.1.0",
+      "include-component-in-tag": true,
+      "bump-minor-pre-major": true,
+      "draft": true,
+      "force-tag-creation": true,
+      "exclude-paths": ["ios"],
+      "extra-files": [
+        { "type": "json", "path": "mygo.json", "jsonpath": "$.version" }
+      ]
+    },
+    "ios": {
+      "release-type": "go",
+      "package-name": "ios",
+      "include-component-in-tag": true,
+      "bump-minor-pre-major": true,
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "NakubeRemote/NakubeRemote.xcodeproj/project.pbxproj"
+        }
+      ]
+    }
+  }
+}
