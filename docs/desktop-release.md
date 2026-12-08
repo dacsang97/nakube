@@ -55,7 +55,7 @@ gh variable set DESKTOP_UPDATE_PUBLIC_KEY --env desktop-release < .release-keys/
 gh variable set MACOS_SIGNING_IDENTITY --env desktop-release \
   --body 'Developer ID Application: Your Name (TEAMID)'
 gh variable set APPLE_API_KEY_ID --env desktop-release --body 'KEYID'
-gh variable set APPLE_API_KEY_ISSUER --env desktop-release --body '00000000-0000-0000-0000-000000000000'
+gh variable set APPLE_API_ISSUER --env desktop-release --body '00000000-0000-0000-0000-000000000000'
 ```
 
 Remove the local `.p12` after verifying the secret. Keep `.release-keys/mygo-update.key` only in approved secret storage.
