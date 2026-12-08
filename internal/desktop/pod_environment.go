@@ -172,7 +172,7 @@ func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container cor
 					})
 					if env.ValueFrom == nil {
 						edit := panelHeaderButton(c, t, "Edit "+env.Name+" in "+container.Name, lucide.Pencil, false).
-						Disabled(a.podEnvBusy || a.contextSwitching != "")
+							Disabled(a.podEnvBusy || a.contextSwitching != "")
 						if edit.Clicked() {
 							a.podEnvContainer, a.podEnvInit, a.podEnvEditing = container.Name, init, env.Name
 							a.podEnvName, a.podEnvValue, a.podEnvErr = env.Name, env.Value, ""

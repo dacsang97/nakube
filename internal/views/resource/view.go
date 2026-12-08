@@ -19,16 +19,16 @@ type Row struct {
 
 // List is a generic resource table plus the actions for the selected row.
 type List struct {
-	Title    string
-	Err      string
-	Notice   string
-	Empty    string
-	Loading  bool
+	Title   string
+	Err     string
+	Notice  string
+	Empty   string
+	Loading bool
 	// LiveUnavailable reports that the list can only refresh manually.
 	LiveUnavailable bool
-	Columns  []string
-	Rows     []Row
-	Selected *int
+	Columns         []string
+	Rows            []Row
+	Selected        *int
 	// State, when non-nil, is the table's list state: it carries the sort
 	// the header clicks write, the column layout the user gives the table,
 	// and the row keys the selection follows across re-sorts, exactly as
