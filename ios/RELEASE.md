@@ -2,7 +2,7 @@
 
 The iOS release lane is independent of the desktop packaging script
 [`scripts/release.sh`](../scripts/release.sh). iOS tags begin with `ios-v`, never
-bare `v`; do not add them to a desktop GoReleaser trigger. The
+bare `v` or `desktop-v`; do not add them to a desktop release trigger. The
 [iOS GitHub workflow](../.github/workflows/ios.yml) checks shell script syntax
 only; it does not compile, sign, upload, or create a GitHub Release.
 Xcode Cloud owns release builds and signed archives.

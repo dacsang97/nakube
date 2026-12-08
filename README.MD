@@ -90,9 +90,11 @@ Xcode 16+ automatically includes Swift files through a filesystem-synchronized a
 
 ## Release
 
-`scripts/release.sh` stops unless `MACOS_SIGNING_IDENTITY` and `NOTARY_KEYCHAIN_PROFILE` are set. It does not commit signing fields or store an Apple password. Windows stays unsigned. Linux keeps `webview` false, so the package does not pull WebKitGTK.
+Desktop tags use `desktop-v…`, separate from iOS `ios-v…` tags. GitHub Actions builds, signs, uploads, and publishes desktop releases directly as GitHub Release assets; no object storage is involved. Packaged desktop builds check those releases for signed updates in the background. `scripts/release.sh` is the local release-build entry point and requires the update signing key, with macOS signing credentials added for macOS artifacts.
 
-For iOS version/tag releases, Swift checks, and the Xcode Cloud tag-trigger setup, see [`ios/RELEASE.md`](ios/RELEASE.md). iOS tags use `ios-v…`, separate from desktop releases.
+For the required GitHub environment, Apple credentials, update key, and release commands, see [`docs/desktop-release.md`](docs/desktop-release.md).
+
+For iOS version/tag releases, Swift checks, and the Xcode Cloud tag-trigger setup, see [`ios/RELEASE.md`](ios/RELEASE.md).
 
 ## MCP
 

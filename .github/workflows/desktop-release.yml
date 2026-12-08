@@ -1,0 +1,371 @@
+name: Desktop Release
+
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing desktop release tag (desktop-vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nakube-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve and validate the desktop tag
+        id: tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/*:refs/tags/*'
+          [[ "$TAG" =~ ^desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          version=${TAG#desktop-v}
+          sha=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+          git merge-base --is-ancestor "$sha" origin/main
+          [[ $(git show "${sha}:mygo.json" | jq -er '.version') == "$version" ]]
+          printf 'sha=%s\ntag=%s\nversion=%s\n' "$sha" "$TAG" "$version" >> "$GITHUB_OUTPUT"
+      - name: Create or reuse the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          if state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            [[ "$state" == true ]] || { echo "Release $TAG is already published; refusing to replace it" >&2; exit 1; }
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --latest=false \
+              --title "NaKube $VERSION" --notes "Desktop release $VERSION."
+          fi
+
+  package:
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    environment: desktop-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-universal, platform: darwin/universal, runner: macos-26 }
+          - { target: windows-amd64, platform: windows/amd64, runner: ubuntu-latest }
+          - { target: linux-amd64, platform: linux/amd64, runner: ubuntu-latest }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install NSIS for the Windows installer
+        if: matrix.target == 'windows-amd64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis
+      - name: Import macOS signing and notarization credentials
+        if: matrix.target == 'darwin-universal'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          : "${MACOS_CERTIFICATE:?}" "${MACOS_CERTIFICATE_PASSWORD:?}" "${APPLE_API_KEY_P8:?}" "${APPLE_API_KEY_ID:?}" "${APPLE_API_ISSUER:?}"
+          umask 077
+          keychain="$RUNNER_TEMP/nakube-signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          printf '::add-mask::%s\n' "$password"
+          cert="$RUNNER_TEMP/nakube-signing.p12"
+          key="$RUNNER_TEMP/nakube-notary.p8"
+          trap 'rm -f "$cert" "$key"' EXIT
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$cert"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          security create-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security unlock-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security import "$cert" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          xcrun notarytool store-credentials nakube-release --keychain "$keychain" \
+            --key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
+          printf 'NOTARY_KEYCHAIN=%s\n' "$keychain" >> "$GITHUB_ENV"
+          printf 'NOTARY_KEYCHAIN_PROFILE=%s\n' nakube-release >> "$GITHUB_ENV"
+      - name: Build signed release artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_UPDATE_GITHUB: ${{ github.repository }}
+          DESKTOP_UPDATE_PUBLIC_KEY: ${{ vars.DESKTOP_UPDATE_PUBLIC_KEY }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.DESKTOP_UPDATE_PRIVATE_KEY }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+        run: sh scripts/release.sh "${{ matrix.platform }}"
+      - name: Verify macOS signatures and notarization
+        if: matrix.target == 'darwin-universal'
+        shell: bash
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict build/darwin-universal/NaKube.app
+          xcrun stapler validate build/darwin-universal/NaKube.app
+          xcrun stapler validate build/darwin-universal/*.dmg
+      - name: Collect release artifacts
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf release-artifacts
+          mkdir release-artifacts
+          cp build/SHA256SUMS release-artifacts/SHA256SUMS
+          files=(
+            build/"$TARGET"/*.dmg
+            build/"$TARGET"/*setup*.exe
+            build/"$TARGET"/*.deb
+            build/"$TARGET"/*.tar.gz
+            build/"$TARGET"/*.delta
+            build/"$TARGET"/update-*.json
+            build/"$TARGET"/install.sh
+            build/"$TARGET"/install.ps1
+          )
+          ((${#files[@]} > 0))
+          cp "${files[@]}" release-artifacts/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          if-no-files-found: error
+          path: release-artifacts/
+
+  publish:
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: desktop-release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Stage and validate GitHub-hosted update assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import urllib.parse
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          targets = {"darwin-universal", "windows-amd64", "linux-amd64"}
+          signature = re.compile(r"^[A-Za-z0-9+/]{86}==$")
+
+          def sha256(path):
+              digest = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          assets = {}
+          manifests = {}
+          checksums = {}
+          for path in sorted(Path("artifacts").rglob("*")):
+              if not path.is_file():
+                  continue
+              name = path.name
+              if name == "SHA256SUMS":
+                  for number, line in enumerate(path.read_text().splitlines(), 1):
+                      if not line.strip():
+                          continue
+                      try:
+                          digest, asset_name = line.split(None, 1)
+                      except ValueError:
+                          raise SystemExit(f"{path}:{number}: malformed checksum line")
+                      asset_name = asset_name.lstrip("*")
+                      if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                          raise SystemExit(f"{path}:{number}: malformed SHA-256 digest")
+                      if asset_name in checksums and checksums[asset_name] != digest:
+                          raise SystemExit(f"conflicting checksums for {asset_name}")
+                      checksums[asset_name] = digest
+                  continue
+              if name.startswith("update-") and name.endswith(".json"):
+                  if name in manifests and sha256(manifests[name]) != sha256(path):
+                      raise SystemExit(f"conflicting copies of {name}")
+                  manifests[name] = path
+                  continue
+              accepted = (
+                  name.endswith((".dmg", ".deb", ".tar.gz", ".delta"))
+                  or (name.endswith(".exe") and "-setup-" in name)
+                  or name in {"install.sh", "install.ps1"}
+              )
+              if not accepted:
+                  raise SystemExit(f"unexpected release artifact: {path}")
+              if name in assets and sha256(assets[name]) != sha256(path):
+                  raise SystemExit(f"conflicting copies of {name}")
+              assets[name] = path
+
+          missing_manifests = [f"update-{target}.json" for target in sorted(targets) if f"update-{target}.json" not in manifests]
+          if missing_manifests:
+              raise SystemExit("missing update manifests: " + ", ".join(missing_manifests))
+          for target in sorted(targets):
+              archives = [name for name in assets if name.endswith(f"-{target}.tar.gz")]
+              if len(archives) != 1:
+                  raise SystemExit(f"expected one update archive for {target}, found {len(archives)}")
+          if not any(name.endswith(".dmg") for name in assets):
+              raise SystemExit("missing the macOS disk image")
+          if not any(name.endswith(".exe") and "-setup-" in name for name in assets):
+              raise SystemExit("missing the Windows installer")
+          if not any(name.endswith(".deb") for name in assets):
+              raise SystemExit("missing the Linux Debian package")
+          if set(checksums) != set(assets):
+              missing = sorted(set(assets) - set(checksums))
+              extra = sorted(set(checksums) - set(assets))
+              raise SystemExit(f"checksum/asset mismatch; missing={missing}, extra={extra}")
+
+          prefix = f"https://github.com/{repo}/releases/download/{tag}/"
+          for target in sorted(targets):
+              name = f"update-{target}.json"
+              data = json.loads(manifests[name].read_text())
+              if data.get("version") != version:
+                  raise SystemExit(f"{name}: version is {data.get('version')!r}, not {version!r}")
+              url = data.get("url", "")
+              if not url.startswith(prefix):
+                  raise SystemExit(f"{name}: archive URL is not hosted on this GitHub release: {url}")
+              archive = urllib.parse.unquote(url.rsplit("/", 1)[-1])
+              if archive not in assets:
+                  raise SystemExit(f"{name}: archive asset {archive} is missing")
+              if data.get("size") != assets[archive].stat().st_size:
+                  raise SystemExit(f"{name}: archive size does not match {archive}")
+              if not signature.fullmatch(data.get("signature", "")):
+                  raise SystemExit(f"{name}: malformed archive signature")
+              for delta in data.get("deltas") or []:
+                  delta_url = delta.get("url", "")
+                  if not delta_url.startswith(prefix):
+                      raise SystemExit(f"{name}: delta URL is not hosted on this GitHub release: {delta_url}")
+                  delta_name = urllib.parse.unquote(delta_url.rsplit("/", 1)[-1])
+                  if delta_name not in assets:
+                      raise SystemExit(f"{name}: delta asset {delta_name} is missing")
+                  if delta.get("size") != assets[delta_name].stat().st_size:
+                      raise SystemExit(f"{name}: delta size does not match {delta_name}")
+                  if not signature.fullmatch(delta.get("signature", "")):
+                      raise SystemExit(f"{name}: malformed delta signature")
+
+          asset_dir = Path("publish/assets")
+          manifest_dir = Path("publish/manifests")
+          shutil.rmtree("publish", ignore_errors=True)
+          asset_dir.mkdir(parents=True)
+          manifest_dir.mkdir(parents=True)
+          for name, source in sorted(assets.items()):
+              if sha256(source) != checksums[name]:
+                  raise SystemExit(f"SHA256SUMS does not match {name}")
+              shutil.copyfile(source, asset_dir / name)
+          with (asset_dir / "SHA256SUMS").open("w") as f:
+              for name in sorted(checksums):
+                  f.write(f"{checksums[name]}  {name}\n")
+          for name, source in sorted(manifests.items()):
+              shutil.copyfile(source, manifest_dir / name)
+          print(f"staged {len(assets) + 1} assets and {len(manifests)} update manifests")
+          PY
+      - name: Refuse mutation of a published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            echo "Release $TAG is missing" >&2
+            exit 1
+          fi
+          [[ "$state" == true ]] || { echo "Release $TAG is already published; refusing to replace its assets" >&2; exit 1; }
+
+      - name: Guard desktop update-feed ordering
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name | select(startswith("desktop-v"))' \
+            > published-desktop-tags
+          python3 - "$VERSION" "$TAG" published-desktop-tags <<'PY'
+          import re
+          import sys
+
+          version, current_tag, path = sys.argv[1:4]
+
+          def parse(tag):
+              if not re.fullmatch(r"desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
+                  return None
+              return tuple(int(part) for part in tag.removeprefix("desktop-v").split("."))
+
+          candidate = parse(current_tag)
+          if candidate is None or current_tag != "desktop-v" + version:
+              raise SystemExit(f"invalid desktop release tag/version: {current_tag} / {version}")
+          blockers = []
+          with open(path) as f:
+              for line in f:
+                  tag = line.strip()
+                  published = parse(tag)
+                  if published is not None and published >= candidate:
+                      blockers.append(tag)
+          if blockers:
+              raise SystemExit(
+                  "refusing to publish "
+                  + current_tag
+                  + " because an equal or newer desktop release is already published: "
+                  + ", ".join(sorted(blockers))
+              )
+          PY
+
+      - name: Upload assets, then update manifests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber publish/assets/*
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber publish/manifests/*
+      - name: Publish the desktop release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false --verify-tag
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '.url'
