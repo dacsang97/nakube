@@ -27,19 +27,17 @@ struct WorkloadRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(workload.name).font(.headline)
-                    .lineLimit(2).truncationMode(.middle)
-                Spacer(minLength: 8)
+            ResourceRowLine {
+                Text(workload.name).font(.headline).truncationMode(.middle)
+            } metadata: {
                 StatusBadge(text: workload.status, tone: workload.statusTone)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            ResourceRowLine {
                 Text(showsKind ? "\(workload.kind) · \(workload.namespace)" : workload.namespace)
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 8)
+                    .truncationMode(.middle)
+            } metadata: {
                 Text("\(workload.readyText) · \(RemoteDate.relative(workload.createdAt, abbreviated: true))")
                     .monospacedDigit()
-                    .fixedSize()
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)

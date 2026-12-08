@@ -93,12 +93,12 @@ func TestMetricsKeepsChartWhileRangeLoads(t *testing.T) {
 	six := hour
 	six.Range = "6h"
 	v := a.metricsView(six, time.Now())
-	if !v.Loading || len(v.Results) != 1 {
-		t.Fatalf("new range dropped the chart: %+v", v)
+	if !v.Loading || len(v.Results) != 1 || v.Range != "6h" || v.PreviousRange != "1h" {
+		t.Fatalf("new range did not identify the borrowed chart: %+v", v)
 	}
 	other := six
 	other.Pod = "api"
-	if v := a.metricsView(other, time.Now()); len(v.Results) != 0 {
+	if v := a.metricsView(other, time.Now()); len(v.Results) != 0 || v.PreviousRange != "" {
 		t.Fatal("another pod showed this pod's chart")
 	}
 	tab := six

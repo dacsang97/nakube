@@ -14,6 +14,10 @@ import (
 // refetches. Tests shorten it.
 var liveDebounce = 300 * time.Millisecond
 
+// A busy stream still refreshes within this window, rather than waiting
+// indefinitely for a pause between events.
+const liveMaxWait = 2 * time.Second
+
 // liveRefetch refreshes one tab's fetched list in place. Tests replace it to
 // count refetches.
 var liveRefetch = (*App).refreshInPlace
@@ -235,6 +239,10 @@ func (w *liveWatch) close() {
 // nothing changed.
 func (a *App) syncLiveWatch(id string) {
 	a.mu.Lock()
+	if a.contextSwitching != "" {
+		a.mu.Unlock()
+		return
+	}
 	tabID := a.active
 	var dead []*liveWatch
 	for key, w := range a.liveWatches {
@@ -271,18 +279,32 @@ func (a *App) syncLiveWatch(id string) {
 
 func (a *App) startLiveWatch(tabID, id string, g schema.GroupVersionResource, ns string, w *liveWatch) {
 	stop, err := a.session.WatchResource(context.Background(), g, ns, func() { a.noteLiveChange(tabID, id, w) })
-	if err != nil {
-		// No watch: the list still loads and refreshes by hand.
-		return
-	}
 	a.mu.Lock()
 	current := a.liveWatches[tabID] == w
 	if current {
-		w.stop = stop
+		w.stop, w.failed = stop, err != nil
 	}
 	a.mu.Unlock()
-	if !current {
+	switch {
+	case !current && stop != nil:
 		stop()
+	case current && err != nil:
+		a.invalidate()
+	}
+}
+
+func (a *App) liveUnavailable() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w := a.liveWatches[a.active]
+	return w != nil && w.failed
+}
+
+func (a *App) retryLiveWatch() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if w := a.liveWatches[a.active]; w != nil && w.failed {
+		delete(a.liveWatches, a.active)
 	}
 }
 
@@ -293,17 +315,54 @@ func (a *App) noteLiveChange(tabID, id string, w *liveWatch) {
 	if a.liveWatches[tabID] != w {
 		return
 	}
-	if w.timer != nil {
-		w.timer.Stop()
+	now := time.Now()
+	if w.first.IsZero() {
+		w.first = now
 	}
-	w.timer = time.AfterFunc(liveDebounce, func() {
+	w.last = now
+	a.scheduleLiveChangesLocked(tabID, id, w)
+}
+
+// Schedule only one wake-up per burst. Further events move the quiet
+// deadline, but never the first event's deadline. Also keep refetches
+// serial so slow responses cannot keep invalidating one another.
+func (a *App) scheduleLiveChangesLocked(tabID, id string, w *liveWatch) {
+	if w.timer != nil || w.fetching || w.first.IsZero() {
+		return
+	}
+	w.timer = time.AfterFunc(time.Until(w.deadline()), func() {
 		a.mu.Lock()
-		current := a.liveWatches[tabID] == w
-		a.mu.Unlock()
-		if current {
-			liveRefetch(a, tabID, id)
+		if a.liveWatches[tabID] != w {
+			a.mu.Unlock()
+			return
 		}
+		if wait := time.Until(w.deadline()); wait > 0 {
+			w.timer.Reset(wait)
+			a.mu.Unlock()
+			return
+		}
+		w.timer = nil
+		w.first = time.Time{}
+		w.fetching = true
+		a.mu.Unlock()
+
+		liveRefetch(a, tabID, id)
+
+		a.mu.Lock()
+		w.fetching = false
+		if a.liveWatches[tabID] == w {
+			a.scheduleLiveChangesLocked(tabID, id, w)
+		}
+		a.mu.Unlock()
 	})
+}
+
+func (w *liveWatch) deadline() time.Time {
+	quiet, limit := w.last.Add(liveDebounce), w.first.Add(liveMaxWait)
+	if quiet.Before(limit) {
+		return quiet
+	}
+	return limit
 }
 
 // pruneLiveWatches stops watches whose tab is gone or not in front.

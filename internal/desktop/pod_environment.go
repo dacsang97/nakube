@@ -107,7 +107,7 @@ func (a *App) drawEnvironmentEditor(c *ui.Context, t *ui.Theme, container corev1
 	ui.Column(c).Gap(8).MinWidth(0).Label("Environment editor of " + container.Name).Children(func() {
 		ui.Text(c, fmt.Sprintf("Edits %s/%s · rolls Pods", target.Kind, target.Name)).
 			FontSize(12).TextColor(t.TextMuted).Wrap()
-		if a.podEnvSwitching {
+		if a.contextSwitching != "" {
 			ui.Text(c, "Changing context…").FontSize(12).TextColor(t.TextMuted)
 		} else if a.podEnvBusy {
 			ui.Text(c, "Saving environment change…").FontSize(12).TextColor(t.TextMuted)
@@ -143,7 +143,7 @@ func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container cor
 			ui.Badge(c, countLabel).Shrink(0)
 			if !active {
 				add := panelHeaderButton(c, t, "Add environment variable to "+container.Name, lucide.Plus, false).
-					Disabled(a.podEnvBusy || a.podEnvSwitching)
+					Disabled(a.podEnvBusy || a.contextSwitching != "")
 				if add.Clicked() {
 					a.podEnvContainer, a.podEnvInit = container.Name, init
 					a.podEnvName, a.podEnvValue, a.podEnvEditing, a.podEnvErr = "", "", "", ""
@@ -172,14 +172,14 @@ func (a *App) drawContainerEnvironment(c *ui.Context, t *ui.Theme, container cor
 					})
 					if env.ValueFrom == nil {
 						edit := panelHeaderButton(c, t, "Edit "+env.Name+" in "+container.Name, lucide.Pencil, false).
-							Disabled(a.podEnvBusy || a.podEnvSwitching)
+						Disabled(a.podEnvBusy || a.contextSwitching != "")
 						if edit.Clicked() {
 							a.podEnvContainer, a.podEnvInit, a.podEnvEditing = container.Name, init, env.Name
 							a.podEnvName, a.podEnvValue, a.podEnvErr = env.Name, env.Value, ""
 						}
 					}
 					remove := panelHeaderButton(c, t, "Remove "+env.Name+" from "+container.Name, lucide.Trash, true).
-						Disabled(a.podEnvBusy || a.podEnvSwitching)
+						Disabled(a.podEnvBusy || a.contextSwitching != "")
 					if remove.Clicked() {
 						a.changePodEnvironment(target, container.Name, init, env.Name, nil)
 					}
@@ -227,7 +227,7 @@ func (a *App) drawPodEnvironmentForm(c *ui.Context, t *ui.Theme, target cluster.
 			}
 			name := strings.TrimSpace(a.podEnvName)
 			save := ui.Button(c, label).MinHeight(36).Background(t.Accent).TextColor(t.AccentText).
-				Disabled(a.podEnvBusy || name == "")
+				Disabled(a.podEnvBusy || a.contextSwitching != "" || name == "")
 			if save.Clicked() {
 				value := a.podEnvValue
 				a.changePodEnvironment(target, container, init, name, &value)
@@ -237,7 +237,7 @@ func (a *App) drawPodEnvironmentForm(c *ui.Context, t *ui.Theme, target cluster.
 }
 
 func (a *App) changePodEnvironment(target cluster.Identity, container string, init bool, name string, value *string) {
-	if a.podEnvBusy || a.podEnvSwitching || a.podEnvMutate == nil {
+	if a.podEnvBusy || a.contextSwitching != "" || a.podEnvMutate == nil {
 		return
 	}
 	owner := a.active

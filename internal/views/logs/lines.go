@@ -8,28 +8,59 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// podWidth is the pod column's width: room for a fan-out's distinguishing
-// pod suffix and container (SourceLabel keeps the tail of a long source).
+// podWidth leaves space for the distinguishing pod suffix, container,
+// and the pod's color swatch.
 const podWidth = 220
 
 // timeWidth is the time column's width, "15:04:05".
 const timeWidth = 64
 
-// sourceRunes is how much of a source the pod column shows before
-// SourceLabel cuts its head: what fits podWidth at the body font (about
-// 8px a character), so the column never cuts the tail as well.
-const sourceRunes = 24
+// sourceRunes bounds the label; podSuffixRunes reserves a pod suffix
+// even when the container name is long.
+const (
+	sourceRunes    = 24
+	podSuffixRunes = 10
+)
 
-// SourceLabel is what the pod column shows of source ("pod/container"):
-// all of it when short, else its tail behind "…". Pods of one workload
-// share their head ("demo-web-5d46484d7c-") and differ at the end, so the
-// tail is what tells them apart.
+// SourceLabel keeps the pod's distinguishing tail and as much of the
+// container as fits. Short pod/container labels stay unchanged.
 func SourceLabel(source string) string {
-	runes := []rune(source)
-	if len(runes) <= sourceRunes {
+	if utf8.RuneCountInString(source) <= sourceRunes {
 		return source
 	}
-	return "…" + string(runes[len(runes)-sourceRunes+1:])
+	pod, container, hasContainer := strings.Cut(source, "/")
+	if !hasContainer {
+		return suffixLabel(pod, sourceRunes)
+	}
+	podRoom := max(podSuffixRunes+1, sourceRunes-1-utf8.RuneCountInString(container))
+	pod = suffixLabel(pod, podRoom)
+	containerRoom := sourceRunes - 1 - utf8.RuneCountInString(pod)
+	if utf8.RuneCountInString(container) > containerRoom {
+		n := 0
+		for i := range container {
+			if n == containerRoom-1 {
+				container = container[:i] + "…"
+				break
+			}
+			n++
+		}
+	}
+	return pod + "/" + container
+}
+
+func suffixLabel(text string, room int) string {
+	n := utf8.RuneCountInString(text)
+	if n <= room {
+		return text
+	}
+	cut := n - room + 1
+	for i := range text {
+		if cut == 0 {
+			return "…" + text[i:]
+		}
+		cut--
+	}
+	return text
 }
 
 // builtLine is a line the list built this frame: its row and the ID of
@@ -83,11 +114,11 @@ func drawLines(c *ui.Context, t *ui.Theme, page Page) {
 					ui.Text(c, line.Time).FontSize(12).TextColor(t.TextMuted).Width(timeWidth).Shrink(0).SingleLine().Unselectable()
 				}
 				if page.ShowPod {
-					label := line.Label
-					if label == "" {
-						label = SourceLabel(line.Pod)
-					}
-					ui.Text(c, label).TextColor(line.Color).Width(podWidth).Shrink(0).SingleLine().Unselectable().Tooltip(line.Pod)
+					ui.Row(c).Width(podWidth).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(8, 8).Radius(4).Shrink(0).Background(line.Color)
+						ui.Text(c, SourceLabel(line.Pod)).Grow(1).MinWidth(0).SingleLine().
+							Unselectable().TextColor(t.Text).Tooltip(line.Pod)
+					})
 				}
 				id := ui.Text(c, line.Text).Grow(1).MinWidth(0).ID()
 				built = append(built, builtLine{row: row, id: id})

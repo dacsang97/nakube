@@ -66,16 +66,18 @@ struct ContextsHomeView: View {
                                         // the row icon column and pushes the text out of alignment.
                                         HStack(spacing: 4) {
                                             Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(.green)
                                             Text("Current on desktop")
+                                                .foregroundStyle(.secondary)
                                         }
                                         .font(.caption.weight(.medium))
-                                        .foregroundStyle(.green)
                                         .padding(.top, 2)
                                     }
                                 }
                                 .padding(.vertical, 4)
                             }
-                            .accessibilityLabel(context.name)
+                            .accessibilityLabel(context.displayDetail.map { "\(context.displayName), \($0)" } ?? context.displayName)
+                            .accessibilityValue(context.current ? "Current on desktop" : "")
                             .accessibilityIdentifier("context.\(context.name)")
                         }
                     }

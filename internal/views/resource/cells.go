@@ -20,6 +20,14 @@ const dash = "—"
 // app's other ages do ("1d", not kubectl's "44h").
 func cell(c *ui.Context, t *ui.Theme, title, value string, on bool) {
 	value = display(title, value)
+	if numericColumn(title) {
+		tone := kit.ToneNone
+		if value == dash {
+			tone = kit.ToneMuted
+		}
+		kit.Number(c, t, value, tone, on)
+		return
+	}
 	parts := tokens(title, value)
 	if len(parts) <= 1 {
 		tone := wordTone(title, value)
@@ -52,6 +60,17 @@ func cell(c *ui.Context, t *ui.Theme, title, value string, on bool) {
 			}
 		}
 	})
+}
+
+// Numeric columns produced by the built-in resource lists. A CRD can put
+// arbitrary text in its columns, so do not guess from individual values.
+func numericColumn(title string) bool {
+	switch title {
+	case "CPU", "Memory", "Desired", "Current", "Ready", "Restarts", "Revision", "Completions", "Local", "Remote":
+		return true
+	default:
+		return false
+	}
 }
 
 // display is a value as the table shows it: "<none>" and blanks as a dash,

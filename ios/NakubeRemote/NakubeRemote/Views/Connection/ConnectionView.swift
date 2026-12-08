@@ -20,6 +20,7 @@ struct ConnectionView: View {
     @State private var attempt: ConnectionAttempt?
     @State private var scannerID = UUID()
     @State private var scanPaused = false
+    @State private var scanRead = 0
     @FocusState private var addressFocused: Bool
 
     var body: some View {
@@ -27,7 +28,9 @@ struct ConnectionView: View {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Connect your desktop").font(.largeTitle.bold())
-                    Text("Open NaKube on your desktop and scan its connection QR code. Keep both devices connected to Tailscale.")
+                    Text(cameraPermission == .restricted
+                         ? "Open NaKube on your desktop to find its connection address. Keep both devices connected to Tailscale."
+                         : "Open NaKube on your desktop and scan its connection QR code. Keep both devices connected to Tailscale.")
                         .foregroundStyle(.secondary)
                 }
                 if restoring {
@@ -35,7 +38,6 @@ struct ConnectionView: View {
                 }
                 scanner
                     .frame(maxWidth: .infinity)
-                    .frame(height: 280)
                     .background(Color(uiColor: .secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 if let attempt {
@@ -54,7 +56,7 @@ struct ConnectionView: View {
                 if let error = connectionError ?? restorationError {
                     ErrorMessageView(title: "Connection not completed", message: error)
                 }
-                if scanPaused && attempt == nil {
+                if scanPaused && attempt == nil && cameraPermission != .restricted {
                     Button { resumeScanning() } label: {
                         Label("Scan Again", systemImage: "qrcode.viewfinder")
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -112,6 +114,10 @@ struct ConnectionView: View {
                 let contexts = try await DesktopAPI(host: current.host).contexts()
                 try Task.checkCancellation()
                 guard attempt == current else { return }
+                // onConnect swaps the root view and unmounts this one in the
+                // same update, so a trigger-based haptic could be dropped;
+                // fire it imperatively now that the desktop has answered.
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
                 onConnect(current.host, contexts)
             } catch {
                 guard !Task.isCancelled, attempt == current else { return }
@@ -126,30 +132,41 @@ struct ConnectionView: View {
             }
         }
         .onDisappear { cancelAttempt() }
-        // The user is usually looking at the desktop while scanning, so confirm by touch too.
-        .sensoryFeedback(.success, trigger: attempt) { old, new in old == nil && new != nil }
+        // A scan read is acknowledged lightly; connection success and failure
+        // are confirmed only once the desktop actually answers.
+        .sensoryFeedback(.selection, trigger: scanRead)
         .sensoryFeedback(.error, trigger: connectionError) { _, new in new != nil }
     }
 
     @ViewBuilder
     private var scanner: some View {
-        if attempt != nil || scanPaused {
+        if cameraPermission == .restricted {
+            cameraRecovery(
+                title: "QR Scanning Unavailable",
+                message: manualEntry
+                    ? "Camera access is restricted on this device. Enter your desktop address below to connect."
+                    : "Camera access is restricted on this device. Choose Enter Address Instead to connect."
+            )
+        } else if attempt != nil || scanPaused {
             ContentUnavailableView {
-                Label(attempt == nil ? "Scanner Paused" : "QR Code Read", systemImage: "qrcode")
+                Label(attempt == nil ? "Scanner Paused" : "Checking Desktop…", systemImage: "qrcode")
             } description: {
                 Text(attempt == nil ? "Scan again or enter your desktop address below." : "Checking the desktop before saving this connection.")
             }
-        } else if cameraPermission == .denied || cameraPermission == .restricted {
+        } else if cameraPermission == .denied {
             cameraRecovery(
                 title: "Camera Access Needed",
                 message: "Allow camera access in Settings to scan, or enter the desktop address below.",
-                settings: true
+                action: .settings
             )
         } else if let cameraError {
-            cameraRecovery(title: "Camera Unavailable", message: cameraError, settings: false)
+            cameraRecovery(title: "Camera Unavailable", message: cameraError, action: .retry)
         } else {
             ZStack(alignment: .bottom) {
-                QRScannerView(onCode: submit, onError: { message in
+                QRScannerView(onCode: { code in
+                    scanRead += 1
+                    submit(code)
+                }, onError: { message in
                     cameraPermission = AVCaptureDevice.authorizationStatus(for: .video)
                     cameraError = message
                 })
@@ -161,22 +178,28 @@ struct ConnectionView: View {
                     .frame(maxWidth: .infinity)
                     .background(.regularMaterial)
             }
+            // Only the live preview is height-constrained; recovery and paused
+            // states grow with their text so large type stays readable.
+            .frame(height: 280)
         }
     }
 
-    private func cameraRecovery(title: String, message: String, settings: Bool) -> some View {
+    private enum CameraRecoveryAction { case settings, retry }
+
+    private func cameraRecovery(title: String, message: String, action: CameraRecoveryAction? = nil) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "camera").font(.largeTitle).foregroundStyle(.secondary)
             Text(title).font(.headline)
             Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            if settings && cameraPermission != .restricted {
+            switch action {
+            case .settings:
                 Button("Open Settings") {
                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                     UIApplication.shared.open(url)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
-            } else if !settings {
+            case .retry:
                 Button("Retry Camera") {
                     cameraError = nil
                     cameraPermission = AVCaptureDevice.authorizationStatus(for: .video)
@@ -184,6 +207,8 @@ struct ConnectionView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
+            case nil:
+                EmptyView()
             }
         }
         .padding()

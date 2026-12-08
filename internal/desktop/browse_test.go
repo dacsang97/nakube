@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -16,6 +18,36 @@ import (
 	"github.com/dacsang97/nakube/internal/views/namespaces"
 	"github.com/dacsang97/nakube/internal/views/resource"
 )
+
+func TestArgoRefreshAllRunsWithoutConfirmButSyncStillPrompts(t *testing.T) {
+	a := isolatedApp(t)
+	apps := []cluster.ArgoApp{{Name: "web", Namespace: "shop", Sync: "OutOfSync"}}
+	var pending string
+	a.redraw = func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.pendingAction != "" {
+			pending = a.pendingAction
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		a.askFleet("refresh-all", apps)
+		synctest.Wait()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.confirm != nil || pending != "Refreshing 1 application…" {
+			t.Fatalf("refresh showed dialog %v or wrong pending status %q", a.confirm, pending)
+		}
+		if a.errText == "" || a.pendingAction != "" {
+			t.Fatalf("refresh did not finish with the expected disconnected-session error: %q, pending %q", a.errText, a.pendingAction)
+		}
+	})
+	a.pruneSync = true
+	a.askFleet("sync-drift", apps)
+	if a.confirm == nil || !a.confirm.Open || !a.confirm.Prune || a.confirm.Action != "sync-drift" {
+		t.Fatalf("sync with pruning must still ask for confirmation: %+v", a.confirm)
+	}
+}
 
 func TestActionsFollowKind(t *testing.T) {
 	pods := resource.Actions("Pod")
@@ -388,7 +420,11 @@ func TestFailedContextSwitchPreservesForwardStateAndBlocksNewStarts(t *testing.T
 	a.forwardFailed["failure"] = forwardFailure{Local: 8082, Remote: 80, Message: "kept"}
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var uses atomic.Int32
 	a.contextUse = func(context.Context, string) error {
+		if uses.Add(1) != 1 {
+			return errors.New("duplicate context switch")
+		}
 		close(entered)
 		<-release
 		return errors.New("switch denied")
@@ -396,6 +432,14 @@ func TestFailedContextSwitchPreservesForwardStateAndBlocksNewStarts(t *testing.T
 
 	a.switchContext("new")
 	<-entered
+	a.mu.Lock()
+	target := a.contextSwitching
+	a.mu.Unlock()
+	if target != "new" {
+		t.Fatalf("pending context = %q, want new", target)
+	}
+	a.switchContext("new")
+	a.switchContext("other")
 	a.forwardLocal, a.forwardRemote = "9090", "80"
 	a.startForwardFor(listRow{Namespace: "shop", Name: "other", Identity: cluster.Identity{Kind: "Pod"}}, "new")
 	if a.errText != "wait for the context switch to finish" || len(a.forwardStarting) != 1 {
@@ -405,7 +449,7 @@ func TestFailedContextSwitchPreservesForwardStateAndBlocksNewStarts(t *testing.T
 	deadline := time.Now().Add(time.Second)
 	for {
 		a.mu.Lock()
-		switching := a.podEnvSwitching
+		switching := a.contextSwitching != ""
 		a.mu.Unlock()
 		if !switching || time.Now().After(deadline) {
 			break
@@ -413,6 +457,12 @@ func TestFailedContextSwitchPreservesForwardStateAndBlocksNewStarts(t *testing.T
 		time.Sleep(time.Millisecond)
 	}
 
+	a.mu.Lock()
+	target, switchErr := a.contextSwitching, a.errText
+	a.mu.Unlock()
+	if target != "" || switchErr != "switch denied" || uses.Load() != 1 {
+		t.Fatalf("failed switch left target %q, error %q, calls %d", target, switchErr, uses.Load())
+	}
 	select {
 	case <-cancelled.Done():
 		t.Fatal("failed switch cancelled an owned start")

@@ -45,7 +45,7 @@ func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, st
 		Tools:    tools,
 		OnCreate: onCreate,
 		Hint:     "Search pods",
-		Columns:  columns(c, t, page),
+		Columns:  columns(),
 		Rows:     len(page.Rows),
 		State:    state,
 		Cell: func(c *ui.Context, row, col int) {
@@ -58,20 +58,11 @@ func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, st
 	})
 }
 
-// columns are the Pods table's. The pinned Name column is as wide as the
-// longest name shown, between nameMin and nameMax, so names are not cut
-// where there is room for them.
-func columns(c *ui.Context, t *ui.Theme, page Page) []kit.Column {
-	longest := ""
-	for _, row := range page.Rows {
-		if len(row.Name) > len(longest) {
-			longest = row.Name
-		}
-	}
-	w, _ := c.MeasureText(0, ui.Span{Text: longest, Size: t.FontSize})
-	name := min(max(w+2*cellPad+2, nameMin), nameMax)
+// Use a stable default for Name; the table applies a user's saved width
+// independently, regardless of the visible names or the current filter.
+func columns() []kit.Column {
 	return []kit.Column{
-		{ID: ColName, Title: "Name", Width: name, Sortable: true, Pinned: true},
+		{ID: ColName, Title: "Name", Width: 240, Sortable: true, Pinned: true},
 		{ID: ColNamespace, Title: "Namespace", Width: 120, Sortable: true},
 		{ID: ColContainers, Title: "Containers", Width: 96},
 		{ID: ColCPU, Title: "CPU", Width: 84, Sortable: true},
@@ -85,15 +76,8 @@ func columns(c *ui.Context, t *ui.Theme, page Page) []kit.Column {
 	}
 }
 
-// Name column bounds, and a cell's padding on each side.
-const (
-	nameMin float32 = 220
-	nameMax float32 = 400
-	cellPad float32 = 10
-	// linkOverflow is how far a link's hit area reaches past the row,
-	// above and below.
-	linkOverflow = 9
-)
+// linkOverflow is how far a link's hit area reaches past the row, above and below.
+const linkOverflow = 9
 
 func cell(c *ui.Context, t *ui.Theme, row Row, col int, on bool, now time.Time, onOpen func(kind, namespace, name string)) {
 	switch col {
@@ -112,7 +96,7 @@ func cell(c *ui.Context, t *ui.Theme, row Row, col int, on bool, now time.Time, 
 		if row.Restarts > 0 {
 			tone = kit.ToneWarn
 		}
-		kit.Line(c, t, strconv.Itoa(int(row.Restarts)), tone, on)
+		kit.Number(c, t, strconv.Itoa(int(row.Restarts)), tone, on)
 	case colOwner:
 		link(c, t, row.Owner.Kind, row.Owner.Kind+" "+row.Owner.Name, row.Owner.Linked && onOpen != nil, on, func() {
 			onOpen(row.Owner.Kind, row.Namespace, row.Owner.Name)
@@ -133,10 +117,10 @@ func cell(c *ui.Context, t *ui.Theme, row Row, col int, on bool, now time.Time, 
 // usage is N/A when metrics-server has no reading, never a zero.
 func usage(c *ui.Context, t *ui.Theme, known bool, text string, on bool) {
 	if !known {
-		kit.Line(c, t, "N/A", kit.ToneMuted, on)
+		kit.Number(c, t, "N/A", kit.ToneMuted, on)
 		return
 	}
-	kit.Line(c, t, text, kit.ToneNone, on)
+	kit.Number(c, t, text, kit.ToneNone, on)
 }
 
 // containerDots draws a square per container. Init containers are hollow,

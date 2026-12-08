@@ -4,6 +4,9 @@ struct WorkloadsHomeView: View {
     let host: String
     let context: ClusterContext
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     @State private var workloads: [Workload]?
     // Derived once per load rather than on every render, which includes each search keystroke.
     @State private var summary: WorkloadSummary?
@@ -38,20 +41,8 @@ struct WorkloadsHomeView: View {
             } else if let workloads, let summary {
                 let visibleWorkloads = filteredWorkloads
                 Section("Summary") {
-                    // One glanceable grid instead of six stacked rows, so the inventory stays near the top.
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
-                        GridRow {
-                            stat("Total", summary.total, color: .primary)
-                            stat("Healthy", summary.healthy, color: .green)
-                            stat("Attention", summary.attention, color: summary.attention > 0 ? .orange : .secondary)
-                        }
-                        GridRow {
-                            stat("Active", summary.active, color: .primary)
-                            stat("Suspended", summary.suspended, color: .primary)
-                            readiness(summary)
-                        }
-                    }
-                    .padding(.vertical, 6)
+                    summaryGrid(summary)
+                        .padding(.vertical, 6)
                 }
                 Section("Kinds") {
                     ForEach(WorkloadResource.allCases) { resource in
@@ -95,16 +86,51 @@ struct WorkloadsHomeView: View {
         .searchable(text: $query, prompt: "Search workloads")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { refreshID = UUID() } label: {
-                    Label("Refresh Workloads", systemImage: "arrow.clockwise")
+                if loading && workloads != nil {
+                    ProgressView().accessibilityLabel("Refreshing workloads")
+                } else {
+                    Button { refreshID = UUID() } label: {
+                        Label("Refresh Workloads", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(loading)
                 }
-                .disabled(loading)
             }
         }
         .refreshable { await refresh() }
         .task(id: refreshID) { await refresh() }
         .onDisappear { requestID = UUID() }
         .accessibilityIdentifier("workloads.home")
+    }
+
+    private func summaryGrid(_ summary: WorkloadSummary) -> some View {
+        let total = stat("Total", summary.total, color: .primary)
+        let healthy = stat("Healthy", summary.healthy, color: .green)
+        let attention = stat("Attention", summary.attention, color: summary.attention > 0 ? .orange : .secondary)
+        let active = stat("Active", summary.active, color: .primary)
+        let suspended = stat("Suspended", summary.suspended, color: .primary)
+        let ready = readiness(summary)
+
+        return ViewThatFits(in: .horizontal) {
+            if horizontalSizeClass != .compact || dynamicTypeSize < .xxLarge {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
+                    GridRow { total; healthy; attention }
+                    GridRow { active; suspended; ready }
+                }
+            }
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
+                GridRow { total; healthy }
+                GridRow { attention; active }
+                GridRow { suspended; ready }
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                total
+                healthy
+                attention
+                active
+                suspended
+                ready
+            }
+        }
     }
 
     private func stat(_ title: String, _ value: Int, color: Color) -> some View {
@@ -122,6 +148,7 @@ struct WorkloadsHomeView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(summary.desired > 0 ? "\(summary.ready)/\(summary.desired)" : "—")
                 .font(.title2.weight(.semibold)).monospacedDigit()
+                .fixedSize(horizontal: true, vertical: false)
             Text("Pods ready").font(.footnote).foregroundStyle(.secondary)
             if summary.desired > 0 {
                 ProgressView(value: min(Double(summary.ready) / Double(summary.desired), 1))

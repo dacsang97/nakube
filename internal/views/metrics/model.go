@@ -67,11 +67,13 @@ type Result struct {
 // View is what the block shows. Source is "ns/svc:port" once found. Err is
 // a sentence for the reader; it wins over stale results.
 type View struct {
-	Source  string
-	Tab     string
-	Results []Result
-	Loading bool
-	Err     string
+	Source        string
+	Tab           string
+	Range         string
+	PreviousRange string
+	Results       []Result
+	Loading       bool
+	Err           string
 }
 
 // palette colors series by position, so the bar is always the same blue

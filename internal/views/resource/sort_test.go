@@ -218,7 +218,7 @@ func TestParseAge(t *testing.T) {
 func measureColumns(cols []string, rows []Row) []kit.Column {
 	var out []kit.Column
 	ui.NewTester(func(c *ui.Context) {
-		out = columns(c, c.Theme(), List{Columns: cols, Rows: rows}, func(i int) int { return i }, len(rows))
+		out = columns(c, c.Theme(), cols, rows)
 	}, 800, 600)
 	return out
 }

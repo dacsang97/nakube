@@ -299,11 +299,13 @@ func activityColor(t *ui.Theme, category string) ui.Color {
 // click, a double click or Enter (Submitted).
 func pickTable(c *ui.Context, index *int, cols []ui.TableColumn, n int, text func(i, col int) string) kit.Selection {
 	changed, activated := false, false
+	focus := kit.TakeListFocus(c, c.Root(), false)
 	table := ui.Table(c, &ui.ListState{Selected: index}, cols, n, func(i, col int) {
 		pick := kit.Cell(c, index, i, func() { ui.Text(c, text(i, col)) })
 		changed = changed || pick.Changed
 		activated = activated || pick.Activated
 	})
+	focus.Table(c, table)
 	return kit.Selection{Index: *index, Valid: *index >= 0, Changed: changed || table.Changed(), Submitted: activated || table.Submitted()}
 }
 

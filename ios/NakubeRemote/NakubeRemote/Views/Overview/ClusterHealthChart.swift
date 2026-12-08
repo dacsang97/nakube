@@ -9,6 +9,8 @@ struct ClusterHealthChart: View {
     let total: Int
     let color: Color
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         let otherCount = max(0, total - healthy)
 
@@ -19,20 +21,32 @@ struct ClusterHealthChart: View {
                 Text("\(healthy)/\(total)").font(.headline).monospacedDigit()
             }
             if total > 0 {
-                HStack(spacing: 24) {
-                    Chart {
-                        SectorMark(angle: .value(healthyLabel, healthy), innerRadius: .ratio(0.75), angularInset: 2)
-                            .foregroundStyle(color)
-                        SectorMark(angle: .value(otherLabel, otherCount), innerRadius: .ratio(0.75), angularInset: 2)
-                            .foregroundStyle(Color.secondary.opacity(0.2))
+                let donut = Chart {
+                    SectorMark(angle: .value(healthyLabel, healthy), innerRadius: .ratio(0.75), angularInset: 2)
+                        .foregroundStyle(color)
+                    SectorMark(angle: .value(otherLabel, otherCount), innerRadius: .ratio(0.75), angularInset: 2)
+                        .foregroundStyle(Color.secondary.opacity(0.2))
+                }
+                .frame(width: 100, height: 100)
+                .accessibilityHidden(true)
+
+                let labels = VStack(alignment: .leading, spacing: 12) {
+                    legend(healthyLabel, count: healthy, color: color)
+                    legend(otherLabel, count: otherCount, color: .secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                ViewThatFits(in: .horizontal) {
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        HStack(spacing: 24) {
+                            donut
+                            labels
+                        }
                     }
-                    .frame(width: 100, height: 100)
-                    .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 12) {
-                        legend(healthyLabel, count: healthy, color: color)
-                        legend(otherLabel, count: otherCount, color: .secondary)
+                    VStack(alignment: .leading, spacing: 16) {
+                        donut
+                        labels
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
                 Text("No \(title.lowercased()) in this cluster.")

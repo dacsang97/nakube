@@ -9,11 +9,9 @@ import (
 
 // Line is one log row already filtered by the shell.
 type Line struct {
-	// Pod is the line's full source, "pod" or "pod/container"; Label is
-	// what the pod column shows of it (see SourceLabel). Color marks the
-	// source in that column.
+	// Pod is the line's full source, "pod" or "pod/container". Color
+	// marks the pod without coloring the source text itself.
 	Pod   string
-	Label string
 	Color ui.Color
 	// Time is the line's timestamp as the time column shows it, "" while
 	// timestamps are off.
@@ -76,16 +74,18 @@ var sinceLabels = []string{"All", "1m", "5m", "1h", "1d"}
 // AllContainers labels the chooser's "" entry, every container.
 const AllContainers = "All"
 
-// Draw paints the log stream: a toolbar of two groups, the source (back,
-// title, pod, container) and the options (follow, previous, timestamps,
-// since, filter, copy, save), on one row when the panel is wide and on two
-// when it is not; then the stream's error or notice, then the lines.
+// Draw paints the log stream: a wrapping toolbar, then the stream's error
+// or notice and its lines.
 func Draw(c *ui.Context, t *ui.Theme, page Page) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().FillWidth().Label("Logs toolbar").Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
 			if iconButton(c, t, "Back", lucide.ChevronLeft, false).Clicked() && page.OnBack != nil {
 				page.OnBack()
 			}
+			drawFollow(c, t, page)
+			ui.TextInput(c, page.Filter).Placeholder("Filter (regex)").Width(130).MinWidth(90).Shrink(1).Label("Filter")
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).MinWidth(0).Wrap().Children(func() {
 			// The tab already reads "Logs: <pod>"; the toolbar names the
 			// source in a line, cut to leave the options room.
 			if page.Pod != "" {
@@ -93,23 +93,19 @@ func Draw(c *ui.Context, t *ui.Theme, page Page) {
 			}
 			drawContainers(c, page)
 		})
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-			drawFollow(c, t, page)
-			if page.OnPrevious != nil {
-				toggle(c, t, "Previous", lucide.Rewind, page.Previous, page.OnPrevious)
-			}
-			if page.OnTimestamps != nil {
-				toggle(c, t, "Timestamps", lucide.Clock, page.Timestamps, page.OnTimestamps)
-			}
-			drawSince(c, page)
-			ui.TextInput(c, page.Filter).Placeholder("Filter (regex)").Width(130).Label("Filter")
-			if page.OnCopyAll != nil && iconButton(c, t, "Copy all", lucide.Copy, false).Clicked() {
-				page.OnCopyAll()
-			}
-			if page.OnSave != nil && iconButton(c, t, "Save", lucide.Download, false).Clicked() {
-				page.OnSave()
-			}
-		})
+		if page.OnPrevious != nil {
+			toggle(c, t, "Previous", lucide.Rewind, page.Previous, page.OnPrevious)
+		}
+		if page.OnTimestamps != nil {
+			toggle(c, t, "Timestamps", lucide.Clock, page.Timestamps, page.OnTimestamps)
+		}
+		drawSince(c, page)
+		if page.OnCopyAll != nil && iconButton(c, t, "Copy all", lucide.Copy, false).Clicked() {
+			page.OnCopyAll()
+		}
+		if page.OnSave != nil && iconButton(c, t, "Save", lucide.Download, false).Clicked() {
+			page.OnSave()
+		}
 	})
 	if page.Err != "" {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(6, 10).Radius(4).Background(t.Danger.Alpha(0.08)).Label("Stream error").Children(func() {

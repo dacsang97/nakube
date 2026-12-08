@@ -9,20 +9,15 @@ struct StatusBadge: View {
     let tone: Tone
 
     var body: some View {
-        Group {
-            if tone == .ok {
-                Image(systemName: "checkmark.circle.fill")
-            } else {
-                HStack(spacing: 3) {
-                    Image(systemName: icon)
-                    Text(text)
-                }
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .foregroundStyle(color)
+            if tone != .ok {
+                Text(text)
+                    .foregroundStyle(.primary)
             }
         }
         .font(.caption.weight(.semibold))
-        .foregroundStyle(color)
-        .fixedSize()
-        .layoutPriority(1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text)
     }

@@ -94,10 +94,9 @@ private struct NodeRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(node.name).font(.headline)
-                    .lineLimit(2).truncationMode(.middle)
-                Spacer(minLength: 8)
+            ResourceRowLine {
+                Text(node.name).font(.headline).truncationMode(.middle)
+            } metadata: {
                 StatusBadge(text: node.ready ? "Ready" : "Not ready", tone: node.ready ? .ok : .warning)
             }
             // Managed clusters (EKS, GKE) leave roles empty, so show the version instead of "No role" on every row.
@@ -145,14 +144,14 @@ private struct NamespaceRow: View {
     let namespace: ClusterNamespace
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(namespace.name).font(.headline)
-                .lineLimit(2).truncationMode(.middle)
-            Spacer(minLength: 8)
-            Text(RemoteDate.relative(namespace.createdAt, abbreviated: true))
-                .font(.footnote).foregroundStyle(.secondary)
-                .fixedSize()
-            StatusBadge(text: namespace.phase, tone: namespace.phase == "Active" ? .ok : .warning)
+        ResourceRowLine {
+            Text(namespace.name).font(.headline).truncationMode(.middle)
+        } metadata: {
+            HStack(alignment: .firstTextBaseline) {
+                Text(RemoteDate.relative(namespace.createdAt, abbreviated: true))
+                    .font(.footnote).foregroundStyle(.secondary)
+                StatusBadge(text: namespace.phase, tone: namespace.phase == "Active" ? .ok : .warning)
+            }
         }
         .padding(.vertical, 2)
     }
@@ -190,17 +189,22 @@ private struct EventRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            // Event header: what happened on the left, when on the right.
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if event.type == "Warning" {
-                    StatusBadge(text: "Warning", tone: .warning)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    warning
+                    reason.lineLimit(1)
+                    Spacer(minLength: 8)
+                    time
                 }
-                Text(event.reason.isEmpty ? "Event" : event.reason).font(.headline).lineLimit(1)
-                Spacer(minLength: 8)
-                Text(timeText)
-                    .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                    .fixedSize()
+                VStack(alignment: .leading, spacing: 3) {
+                    reason
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        warning
+                        time
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text(subject)
                 .font(.subheadline).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
@@ -210,6 +214,21 @@ private struct EventRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private var reason: some View {
+        Text(event.reason.isEmpty ? "Event" : event.reason).font(.headline)
+    }
+
+    @ViewBuilder
+    private var warning: some View {
+        if event.type == "Warning" {
+            StatusBadge(text: "Warning", tone: .warning)
+        }
+    }
+
+    private var time: some View {
+        Text(timeText).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
     }
 
     private var subject: String {
@@ -251,13 +270,11 @@ private struct LeaseRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(lease.name).font(.headline)
-                    .lineLimit(2).truncationMode(.middle)
-                Spacer(minLength: 8)
+            ResourceRowLine {
+                Text(lease.name).font(.headline).truncationMode(.middle)
+            } metadata: {
                 Text(RemoteDate.relative(lease.renewTime, abbreviated: true))
                     .font(.footnote).foregroundStyle(.secondary)
-                    .fixedSize()
             }
             Text([lease.namespace, lease.holder.isEmpty ? "No holder" : lease.holder].joined(separator: " · "))
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -295,13 +312,11 @@ private struct PortForwardRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(forward.pod).font(.headline)
-                    .lineLimit(2).truncationMode(.middle)
-                Spacer(minLength: 8)
+            ResourceRowLine {
+                Text(forward.pod).font(.headline).truncationMode(.middle)
+            } metadata: {
                 Text("\(forward.local) → \(forward.remote)")
                     .font(.subheadline.weight(.medium)).monospacedDigit()
-                    .fixedSize()
             }
             Text(forward.namespace).font(.subheadline).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)

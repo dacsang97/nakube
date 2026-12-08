@@ -24,6 +24,8 @@ type List struct {
 	Notice   string
 	Empty    string
 	Loading  bool
+	// LiveUnavailable reports that the list can only refresh manually.
+	LiveUnavailable bool
 	Columns  []string
 	Rows     []Row
 	Selected *int
@@ -107,18 +109,18 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 		return shown[row]
 	}
 	board := kit.Board{
-		Title:     list.Title,
-		Err:       list.Err,
-		Notice:    list.Notice,
-		Empty:     empty,
-		Loading:   list.Loading,
-		Query:     list.Query,
-		Tools:     list.Tools,
-		OnRefresh: list.OnRefresh,
-		OnCreate:  list.OnCreate,
-		Columns:   columns(c, t, list, rowAt, count),
-		Rows:      count,
-		State:     state,
+		Title:           list.Title,
+		Err:             list.Err,
+		Notice:          list.Notice,
+		Empty:           empty,
+		Loading:         list.Loading,
+		Query:           list.Query,
+		Tools:           list.Tools,
+		OnRefresh:       list.OnRefresh,
+		OnCreate:        list.OnCreate,
+		LiveUnavailable: list.LiveUnavailable,
+		Rows:            count,
+		State:           state,
 		Cell: func(c *ui.Context, row, col int) {
 			cells := list.Rows[rowAt(row)].Cells
 			if col < len(cells) {
@@ -132,7 +134,11 @@ func Draw(c *ui.Context, t *ui.Theme, list List) kit.Selection {
 	if list.State == nil && list.Selected == nil {
 		board.State = nil
 	}
-	sel := kit.DrawBoard(c, t, board)
+	frame := ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Key(list.Title)
+	sizing := ui.Local(frame, "column-sizing", func() columnSizing { return columnSizing{} })
+	board.Columns = sizing.columnsFor(c, t, list)
+	var sel kit.Selection
+	frame.Children(func() { sel = kit.DrawBoard(c, t, board) })
 	if sel.Valid {
 		// Selected is a position in the filtered table; report the row it is.
 		sel.Index = rowAt(sel.Index)
@@ -434,38 +440,53 @@ func actionLabel(action string) string {
 // cellPad is a table cell's padding on each side, as the Table lays it.
 const cellPad = 10
 
-// columns sizes the table's columns from what they show: each shares the
-// room the pane leaves, down to its longest unbreakable token (a name, an
-// IP, a port) and its title, so no value wraps inside a token; past
-// maxColumn a token ends in an ellipsis. Where even the least widths do
-// not fit, the table scrolls sideways.
-func columns(c *ui.Context, t *ui.Theme, list List, rowAt func(int) int, count int) []kit.Column {
-	out := make([]kit.Column, len(list.Columns))
+type columnSizing struct {
+	titles   []string
+	columns  []kit.Column
+	fontSize float32
+	sampled  bool
+}
+
+// Measure the complete column set once, using unfiltered rows when the first
+// data arrives. Filtering and live updates do not resize it; manual widths
+// are applied separately from the table's layout state.
+func (s *columnSizing) columnsFor(c *ui.Context, t *ui.Theme, list List) []kit.Column {
+	if s.fontSize != t.FontSize || !slices.Equal(s.titles, list.Columns) || !s.sampled && len(list.Rows) > 0 {
+		s.titles = slices.Clone(list.Columns)
+		s.columns = columns(c, t, list.Columns, list.Rows)
+		s.fontSize, s.sampled = t.FontSize, len(list.Rows) > 0
+	}
+	return s.columns
+}
+
+// columns measures headers and unbreakable tokens. Tokens beyond maxColumn
+// truncate; if the columns still do not fit, the table scrolls sideways.
+func columns(c *ui.Context, t *ui.Theme, titles []string, rows []Row) []kit.Column {
+	out := make([]kit.Column, len(titles))
 	size := t.FontSize
 	measure := func(s string, weight int) float32 {
 		w, _ := c.MeasureText(0, ui.Span{Text: s, Size: size, Weight: weight})
 		return w
 	}
-	for col, title := range list.Columns {
+	for col, title := range titles {
 		longest := ""
-		for row := range min(count, sampleRows) {
-			cells := list.Rows[rowAt(row)].Cells
+		longestLen := 0
+		for _, row := range rows[:min(len(rows), sampleRows)] {
+			cells := row.Cells
 			if col >= len(cells) {
 				continue
 			}
 			value := display(title, cells[col])
 			for _, token := range tokens(title, value) {
-				if len([]rune(token)) > len([]rune(longest)) {
-					longest = token
+				if n := len([]rune(token)); n > longestLen {
+					longest, longestLen = token, n
 				}
 			}
 		}
 		least := max(measure(title, 600), measure(longest, 0)) + 2*cellPad
 		out[col] = kit.Column{ID: title, Title: title, MinWidth: min(least, maxColumn), Sortable: true}
 		if title == "Name" {
-			// The Name column pins at the table's left edge, as the Pods
-			// board's, at the width of the longest name shown, bounded as
-			// theirs. Pinned columns need a Width (pinnedBody).
+			// Pinned columns need a Width (pinnedBody).
 			out[col].Pinned = true
 			out[col].Width = min(max(least, pinNameMin), pinNameMax)
 		}

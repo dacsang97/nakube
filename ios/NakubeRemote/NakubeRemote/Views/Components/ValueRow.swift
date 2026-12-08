@@ -27,3 +27,31 @@ struct ValueRow: View {
         }
     }
 }
+
+/// Keeps a resource identifier separate from its metadata when they don't fit side by side.
+struct ResourceRowLine<Primary: View, Metadata: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private let primary: Primary
+    private let metadata: Metadata
+
+    init(@ViewBuilder primary: () -> Primary, @ViewBuilder metadata: () -> Metadata) {
+        self.primary = primary()
+        self.metadata = metadata()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                primary.lineLimit(1)
+                Spacer(minLength: 8)
+                metadata
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                primary.lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                metadata
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

@@ -82,10 +82,14 @@ struct ClusterListView<Item: ClusterListItem, RowContent: View, DetailContent: V
         .searchable(text: $query, prompt: "Search \(title.lowercased())")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { refreshID = UUID() } label: {
-                    Label("Refresh \(title)", systemImage: "arrow.clockwise")
+                if loading && items != nil {
+                    ProgressView().accessibilityLabel("Refreshing \(title.lowercased())")
+                } else {
+                    Button { refreshID = UUID() } label: {
+                        Label("Refresh \(title)", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(loading)
                 }
-                .disabled(loading)
             }
         }
         .refreshable { await refresh() }

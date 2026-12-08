@@ -3,7 +3,10 @@ package desktop
 import (
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 func TestLiveChangesDebounceIntoOneRefetch(t *testing.T) {
@@ -31,6 +34,54 @@ func TestLiveChangesDebounceIntoOneRefetch(t *testing.T) {
 	time.Sleep(250 * time.Millisecond)
 	if got := fetched.Load(); got != 1 {
 		t.Fatalf("refetches = %d, want 1", got)
+	}
+}
+
+func TestBusyLiveWatchRefetchesBeforeTheStreamGoesQuiet(t *testing.T) {
+	a := isolatedApp(t)
+	original := liveRefetch
+	t.Cleanup(func() { liveRefetch = original })
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		liveRefetch = func(_ *App, _, _ string) { calls++ }
+		w := &liveWatch{key: "k"}
+		a.liveWatches = map[string]*liveWatch{"tab": w}
+		const step = liveMaxWait / 20
+		for elapsed := time.Duration(0); elapsed < liveMaxWait; elapsed += step {
+			a.noteLiveChange("tab", "configmaps", w)
+			time.Sleep(step)
+		}
+		synctest.Wait()
+		if calls != 1 {
+			t.Fatalf("refetches while stream was busy = %d, want 1", calls)
+		}
+		a.noteLiveChange("tab", "configmaps", w)
+		time.Sleep(liveDebounce)
+		synctest.Wait()
+		if calls != 2 {
+			t.Fatalf("refetches after final changes = %d, want 2", calls)
+		}
+	})
+}
+
+func TestFailedLiveSetupIsScopedAndManualRefreshCanRetry(t *testing.T) {
+	a := isolatedApp(t)
+	a.active = "tab"
+	w := &liveWatch{key: "k"}
+	a.liveWatches = map[string]*liveWatch{"tab": w}
+	// No open context: WatchResource cannot create a client.
+	a.startLiveWatch("tab", "configmaps", schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "", w)
+	if !a.liveUnavailable() {
+		t.Fatal("failed watch was reported as available")
+	}
+	a.active = "other"
+	if a.liveUnavailable() {
+		t.Fatal("failed watch affected an unrelated tab")
+	}
+	a.active = "tab"
+	a.retryLiveWatch()
+	if a.liveUnavailable() || a.liveWatches["tab"] != nil {
+		t.Fatal("manual refresh did not release the failed watch for a new attempt")
 	}
 }
 
