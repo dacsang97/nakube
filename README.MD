@@ -90,11 +90,9 @@ Xcode 16+ automatically includes Swift files through a filesystem-synchronized a
 
 ## Release
 
-Desktop tags use `desktop-v…`, separate from iOS `ios-v…` tags. GitHub Actions builds, signs, uploads, and publishes desktop releases directly as GitHub Release assets; no object storage is involved. Packaged desktop builds check those releases for signed updates in the background. `scripts/release.sh` is the local release-build entry point and requires the update signing key, with macOS signing credentials added for macOS artifacts.
+Release Please manages separate desktop `desktop-v…` and iOS `ios-v…` release lanes. Desktop releases are built, signed, uploaded, and published directly as GitHub Release assets; no object storage is involved. Packaged desktop builds check those releases for signed updates in the background. `scripts/release.sh` is the local release-build entry point and requires the update signing key, with macOS signing credentials added for macOS artifacts.
 
-For the required GitHub environment, Apple credentials, update key, and release commands, see [`docs/desktop-release.md`](docs/desktop-release.md).
-
-For iOS version/tag releases, Swift checks, and the Xcode Cloud tag-trigger setup, see [`ios/RELEASE.md`](ios/RELEASE.md).
+For the shared Release Please flow and token setup, see [`docs/release-automation.md`](docs/release-automation.md). For the required desktop GitHub environment, Apple credentials, update key, and release validation, see [`docs/desktop-release.md`](docs/desktop-release.md). For iOS releases, build-only source tags, Swift checks, and the Xcode Cloud tag-trigger setup, see [`docs/ios-release.md`](docs/ios-release.md).
 
 ## MCP
 

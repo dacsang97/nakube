@@ -1,6 +1,6 @@
 # Desktop release setup
 
-NaKube desktop releases use the `desktop-v` tag prefix. The workflow builds signed update artifacts for macOS, Windows, and Linux, uploads every file to the matching GitHub Release, and publishes that release. Update manifests and archives stay on GitHub; there is no R2 or other object-storage dependency.
+NaKube desktop releases use the `desktop-v` tag prefix. Release Please opens the desktop release PR and creates the draft release/tag when that PR merges. The workflow builds signed update artifacts for macOS, Windows, and Linux, uploads every file to the matching GitHub Release, and publishes that release. Update manifests and archives stay on GitHub; there is no R2 or other object-storage dependency.
 
 The GitHub repository must remain public. Installed apps check GitHub Releases without user credentials, so a private repository cannot serve their updates.
 
@@ -17,7 +17,7 @@ go tool mygo keygen -o .release-keys
 
 ## GitHub environment
 
-Create the `desktop-release` environment in **Settings → Environments**, then add these secrets and variables. Environment-level entries are preferred because `.github/workflows/desktop-release.yml` runs packaging in that environment; repository-level entries also resolve when no environment entry shadows them.
+Create the `desktop-release` environment in **Settings → Environments**, then add these secrets and variables. Environment-level entries are preferred because `.github/workflows/desktop-release.yml` runs packaging in that environment; repository-level entries also resolve when no environment entry shadows them. Configure the separate repository-level `RELEASE_PLEASE_TOKEN` using [`docs/release-automation.md`](release-automation.md).
 
 ### Secrets
 
@@ -68,18 +68,14 @@ The workflow stores those credentials in a temporary runner keychain as the `nak
 
 ## Cutting a release
 
-1. Update `version` in `mygo.json` to `X.Y.Z` and commit that change on `main`.
-2. Push `main` and confirm CI is green.
-3. Create and push the matching desktop tag:
+Desktop versions are release-managed. Do not edit `version` in `mygo.json` or push a `desktop-vX.Y.Z` tag manually for a normal release.
 
-   ```sh
-   git tag -a desktop-vX.Y.Z -m "Desktop X.Y.Z"
-   git push origin desktop-vX.Y.Z
-   ```
+1. Merge desktop work to `main` using Conventional Commits.
+2. Release Please opens or updates `chore(main): release desktop X.Y.Z`, changing `mygo.json`, `CHANGELOG.md`, and `.release-please-manifest.json`.
+3. Review and merge that PR. Release Please creates a draft `desktop-vX.Y.Z` release/tag.
+4. The same **Release** workflow validates that the tag is on `main` and matches `mygo.json`, builds all platforms, validates that every update URL points at `github.com/<owner>/<repo>/releases/download/desktop-vX.Y.Z/`, uploads assets before their manifests, and publishes the release with “latest” disabled so iOS releases remain independent.
 
-The tag push starts **Desktop Release**. It refuses tags whose commit is not on `main` or whose `mygo.json` version does not match the tag. Desktop release runs are serialized, and publication stops if an equal or newer desktop release is already published. The workflow creates a draft, builds all platforms, validates that every update URL points at `github.com/<owner>/<repo>/releases/download/desktop-vX.Y.Z/`, uploads assets before their manifests, and publishes the release with “latest” disabled so iOS releases remain independent.
-
-For an existing tag whose first run failed before publication, rerun without creating a new tag:
+Desktop release runs are serialized, and publication stops if an equal or newer desktop release is already published. For an existing tag whose first run failed before publication, rerun without creating a new tag:
 
 ```sh
 gh workflow run desktop-release.yml -f tag=desktop-vX.Y.Z
