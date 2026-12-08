@@ -18,10 +18,11 @@ func TestFormats(t *testing.T) {
 	cases := []struct {
 		got, want string
 	}{
-		{CPU(0), "0"},
-		{CPU(0.0015), "1.5m"},
-		{CPU(0.35), "350m"},
-		{CPU(1.234), "1.23"},
+		{Format(cluster.MetricCPU)(0), "0"},
+		{Format(cluster.MetricCPU)(0.0015), "0.0015"},
+		{Format(cluster.MetricCPU)(0.35), "0.35"},
+		{Format(cluster.MetricCPU)(1), "1"},
+		{Format(cluster.MetricCPU)(1.234), "1.234"},
 		{Bytes(0), "0"},
 		{Bytes(512), "512B"},
 		{Bytes(1536), "1.5Ki"},
@@ -112,13 +113,15 @@ func TestMessage(t *testing.T) {
 
 func TestDrawStates(t *testing.T) {
 	draw := func(v View) *ui.Tester {
-		tab, rng, hover := v.Tab, DefaultRange, -1
+		tab, hover := v.Tab, -1
 		return ui.NewTester(func(c *ui.Context) {
-			Draw(c, c.Theme(), v, &tab, &rng, &hover, Icons{})
+			Draw(c, c.Theme(), v, &tab, &hover, Icons{})
 		}, 520, 400)
 	}
-	if tt := draw(View{Tab: cluster.MetricCPU, Loading: true}); !tt.HasText("Metrics") {
-		t.Fatalf("loading lost the title %v", tt.Texts())
+	// The drawer's Metrics heading, and the range on its row, are the
+	// caller's; loading keeps the tabs.
+	if tt := draw(View{Tab: cluster.MetricCPU, Loading: true}); !tt.HasText("CPU") || !tt.HasText("Loading metrics") {
+		t.Fatalf("loading lost its controls %v", tt.Texts())
 	}
 	if tt := draw(View{Tab: cluster.MetricCPU, Err: "Prometheus not found. Set its service in Settings."}); !tt.HasText("Prometheus not found. Set its service in Settings.") {
 		t.Fatalf("error not shown %v", tt.Texts())
@@ -133,13 +136,13 @@ func TestDrawStates(t *testing.T) {
 }
 
 func TestMetricTabsKeyboardAndCompactSingleRow(t *testing.T) {
-	tab, rng, hover := DefaultTab, DefaultRange, 12
+	tab, hover := DefaultTab, 12
 	tt := ui.NewTester(func(c *ui.Context) {
-		Draw(c, c.Theme(), View{Tab: tab}, &tab, &rng, &hover, Icons{})
+		Draw(c, c.Theme(), View{Tab: tab}, &tab, &hover, Icons{})
 	}, 320, 500)
 	tt.SetPreferences(ui.Preferences{TextScale: 1.25})
 	tt.Frame()
-	labels := []string{"Range", "CPU", "Memory", "Network", "Filesystem"}
+	labels := []string{"CPU", "Memory", "Network", "Filesystem"}
 	var firstY, previousRight float32
 	for i, label := range labels {
 		r, ok := tt.Find(label)
@@ -174,18 +177,37 @@ func TestMetricTabsKeyboardAndCompactSingleRow(t *testing.T) {
 }
 
 func TestFilesystemSeparatesCapacityAndRates(t *testing.T) {
-	tab, rng, hover := cluster.MetricFilesystem, DefaultRange, 0
+	tab, hover := cluster.MetricFilesystem, 0
 	v := View{Tab: tab, Results: []Result{
 		{Name: "Usage", Points: []cluster.PromPoint{{At: time.Unix(0, 0), Value: 1 << 30, OK: true}}},
 		{Name: "Reads", Line: true, Points: []cluster.PromPoint{{At: time.Unix(0, 0), Value: 2048, OK: true}}},
 		{Name: "Writes", Line: true, Points: []cluster.PromPoint{{At: time.Unix(0, 0), Value: 4096, OK: true}}},
 	}}
 	tt := ui.NewTester(func(c *ui.Context) {
-		Draw(c, c.Theme(), v, &tab, &rng, &hover, Icons{})
+		Draw(c, c.Theme(), v, &tab, &hover, Icons{})
 	}, 520, 700)
 	for _, text := range []string{"Usage (bytes)", "Throughput (bytes/s)", "Usage  1Gi", "Reads  2Ki/s", "Writes  4Ki/s"} {
 		if !tt.HasText(text) {
 			t.Fatalf("missing dimension-correct display %q: %v", text, tt.Texts())
 		}
+	}
+}
+
+// The range sits on the caller's heading row: a compact control as wide as
+// its four labels, not a bar across the drawer, whose segments choose it.
+func TestDrawRangeIsCompact(t *testing.T) {
+	rng := DefaultRange
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Width(276).Children(func() { DrawRange(c, c.Theme(), &rng) })
+	}, 300, 80)
+	r, ok := tt.Find("Metrics range")
+	if !ok || r.W > 180 || r.H != 28 {
+		t.Fatalf("range control %+v, found=%v; want ≤180 wide and 28 high", r, ok)
+	}
+	if err := tt.Click("7d"); err != nil {
+		t.Fatal(err)
+	}
+	if rng != "7d" {
+		t.Fatalf("range = %q after clicking 7d", rng)
 	}
 }

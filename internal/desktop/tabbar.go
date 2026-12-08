@@ -4,16 +4,22 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
+
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
 const (
 	// Connected tab: 35px row, 8px cap. The inverse shoulder is only
 	// beside another tab. The first tab sits on the editor edge with no left S.
 	tabStripH = 35
-	tabMinW   = 80
-	tabMaxW   = 160
-	tabCap    = 8
-	shoulder  = 8
+	// tabMinW keeps a shrunk tab's icon and about eight characters of its
+	// title; tabs shrink toward it before the strip scrolls.
+	tabMinW = 112
+	tabMaxW = 160
+	tabCap  = 8
+	// shoulder is the inverse corner beside the chosen tab.
+	shoulder = 8
 )
 
 // showScreen opens screen from a sidebar click. ephemeral
@@ -25,6 +31,8 @@ func (a *App) showScreen(screen string, ephemeral bool) {
 		if !ephemeral {
 			a.tabs.Pin(a.active)
 		}
+		// The sidebar shows the list alone, closing any drawer.
+		a.navClear()
 		a.syncRouter(screen)
 		return
 	}
@@ -92,28 +100,22 @@ func (a *App) activate(id string) {
 	if id == "" {
 		return
 	}
+	// Nothing in front means the tab that was is closed: its state must not
+	// be stashed into id, and id's own state must be loaded, even though
+	// ensureTabs puts the strip's selection, often id, in front.
+	closed := a.active == ""
 	a.ensureTabs()
 	if a.tabs.tab(id) == nil {
 		return
 	}
-	if a.active == id {
+	if a.active == id && !closed {
 		a.tabs.Select(id)
-		if d := a.tabs.Detail(id); d != nil {
-			a.mu.Lock()
-			if d.parent != "" {
-				a.selected = d.parent
-			}
-			a.mu.Unlock()
-			return
-		}
-		screen := a.tabs.Screen(id)
-		a.mu.Lock()
-		a.selected = screen
-		a.mu.Unlock()
-		a.syncRouter(screen)
+		a.pointAt(id)
 		return
 	}
-	a.stash()
+	if !closed {
+		a.stash()
+	}
 	a.tabs.Select(id)
 	a.mu.Lock()
 	a.active = id
@@ -126,23 +128,35 @@ func (a *App) activate(id string) {
 	a.invalidate()
 }
 
+// finishDetailOrScreen points the selected page and the router, which the
+// sidebar and the rail read, at id's page: a screen tab's own, or for a
+// logs, shell or YAML tab the page it belongs to, so coming back to one
+// from Settings takes the sidebar off the Settings menu. A screen tab's
+// list loads if it has not.
 func (a *App) finishDetailOrScreen(id string) {
-	if d := a.tabs.Detail(id); d != nil {
-		a.mu.Lock()
-		if d.parent != "" {
-			a.selected = d.parent
-		}
-		a.mu.Unlock()
+	a.pointAt(id)
+	if a.tabs.Detail(id) != nil {
 		return
 	}
+	if screen := a.tabs.Screen(id); !isLive(screen) && !a.bodyLoaded(id) {
+		a.loadList(screen)
+	}
+}
+
+// pointAt sets the selected page and the router to id's page (see
+// finishDetailOrScreen).
+func (a *App) pointAt(id string) {
 	screen := a.tabs.Screen(id)
+	if d := a.tabs.Detail(id); d != nil {
+		screen = d.parent
+	}
+	if screen == "" {
+		return
+	}
 	a.mu.Lock()
 	a.selected = screen
 	a.mu.Unlock()
 	a.syncRouter(screen)
-	if !isLive(screen) && !a.bodyLoaded(id) {
-		a.loadList(screen)
-	}
 }
 
 func (a *App) bodyLoaded(id string) bool {
@@ -294,7 +308,7 @@ func (a *App) syncRouter(screen string) {
 	}
 }
 
-func (a *App) tabKeys(e ui.Element) {
+func (a *App) tabKeys(e shortcuts) {
 	paletteMods := ui.Ctrl
 	if runtime.GOOS == "darwin" {
 		paletteMods = ui.Cmd
@@ -306,12 +320,12 @@ func (a *App) tabKeys(e ui.Element) {
 		prevMods, prevKey = ui.Cmd|ui.Alt, ui.KeyLeft
 	}
 	switch {
-	case namespaceScopedScreen(a.Selected()) && e.Shortcut(paletteMods, ui.KeyP):
+	case a.namespacePaletteShown() && e.Shortcut(paletteMods, ui.KeyP):
 		a.nsPaletteOpen = !a.nsPaletteOpen
 		a.nsPaletteQuery = ""
 		a.invalidate()
 	case e.Shortcut(ui.Cmd, ui.KeyW):
-		a.closeTab(a.tabs.Selected())
+		a.requestClose(a.tabs.Selected())
 	case e.Shortcut(nextMods, nextKey):
 		a.activate(a.tabs.Next())
 	case e.Shortcut(prevMods, prevKey):
@@ -337,23 +351,53 @@ func (a *App) tabKeys(e ui.Element) {
 	}
 }
 
+// drawTabs is the tab strip. The tabs share its width, shrinking toward
+// tabMinW; past that they scroll sideways, the chosen one kept in view,
+// and a chevron menu at the end lists every tab, so none is out of reach.
 func (a *App) drawTabs(c *ui.Context, t *ui.Theme) {
 	a.ensureTabs()
-	ui.Row(c).Height(tabStripH).FillWidth().Shrink(0).Background(tabInactive(t)).Label("Main header").Children(func() {
-		ui.ScrollHorizontal(c).FillWidth().FillHeight().Children(func() {
-			ui.Row(c).FillHeight().Gap(shoulder).Children(func() {
-				vis := a.tabs.Visible()
+	vis := a.tabs.Visible()
+	strip := ui.Row(c).Height(tabStripH).FillWidth().Shrink(0).Background(tabInactive(t)).Label("Main header")
+	// The strip's width as the last frame laid it out, settled with one
+	// more frame while it moves.
+	room := strip.Bounds().W
+	if seen := ui.Local(strip, "room", func() float32 { return 0 }); *seen != room {
+		*seen = room
+		c.After(0)
+	}
+	least := float32(len(vis))*tabMinW + float32(max(len(vis)-1, 0))*shoulder
+	overflow := room > 0 && least > room
+	strip.Children(func() {
+		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
+			ui.Row(c).FillHeight().FillWidth().MinWidth(least).Gap(shoulder).Role(ui.RoleTabList).Label("Tabs").Children(func() {
 				for i, tab := range vis {
 					a.drawTab(c, t, tab, i == 0)
 				}
 			})
 		})
+		if overflow {
+			a.tabOverflowMenu(c, t, vis)
+		}
 	})
+}
+
+// tabOverflowMenu is the chevron at the end of an overflowing strip: a menu of
+// every tab, the chosen one checked, that brings the one picked to front.
+func (a *App) tabOverflowMenu(c *ui.Context, t *ui.Theme, vis []*mainTab) {
+	selected := a.tabs.Selected()
+	ui.PopoverMenuButton(c, "", func(m *ui.Menu) {
+		for _, tab := range vis {
+			if m.Item(tabLabel(tab)).Checked(tab.id == selected).Chosen() {
+				a.activate(tab.id)
+			}
+		}
+	}).Shrink(0).Width(28).Padding(0).FontSize(16).Border(0, ui.Transparent).Background(ui.Transparent).
+		TextColor(t.TextMuted).Tooltip("All tabs").Label("All tabs")
 }
 
 func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 	on := tab.id == a.tabs.Selected()
-	row := ui.Row(c.Key("tab-"+tab.id)).MinWidth(tabMinW).MaxWidth(tabMaxW).FillHeight().Shrink(0).Padding(0, 8).Gap(4).AlignItems(ui.Center)
+	row := ui.Row(c.Key("tab-"+tab.id)).MinWidth(tabMinW).MaxWidth(tabMaxW).FillHeight().Shrink(1).Padding(0, 8).Gap(4).AlignItems(ui.Center)
 	if on {
 		// The outer tab is square on the editor edge. The S is only inward.
 		if first {
@@ -361,7 +405,7 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 		} else {
 			row.Margin(4, 0, 0, 0).Radius(tabCap, tabCap, 0, 0)
 		}
-		row.Background(editorCard(t)).ScrollIntoView()
+		row.Background(kit.CardFace(t)).ScrollIntoView()
 	} else {
 		row.Margin(4, 0)
 		if first {
@@ -375,7 +419,7 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 	}
 	row.ContextMenu(func(m *ui.Menu) {
 		if m.Item("Close").Chosen() {
-			a.closeTab(tab.id)
+			a.requestClose(tab.id)
 		}
 		m.Separator()
 		if m.Item("Close other tabs").Disabled(a.tabs.Len() < 2).Chosen() {
@@ -392,26 +436,46 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 	showClose := on || row.Hovered()
 	row.Children(func() {
 		if on && !first {
-			smoothShoulder(c, editorCard(t), true)
+			smoothShoulder(c, kit.CardFace(t), true)
 		}
 		if on {
-			smoothShoulder(c, editorCard(t), false)
+			smoothShoulder(c, kit.CardFace(t), false)
 		}
 		icon := t.TextMuted
 		if on {
 			icon = t.Text
 		}
-		ui.Icon(c, tabGlyph(tab)).Size(16, 16).Shrink(0).TextColor(icon)
-		label := ui.Text(c, tabLabel(tab)).FontSize(13).SingleLine().MinWidth(0).Grow(1)
-		if tab.ephemeral {
-			label.Italic()
+		// The title is the tab to assistive technology, "Tab: Pods", chosen
+		// or not; it leaves the pointer to the row, whose click, drag and
+		// menu stay, and its press activates the tab as a click would. The
+		// close button beside it is its own element, "Close tab Pods".
+		name := tabLabel(tab)
+		dirty := a.yamlDirty(tab.id)
+		title := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).IgnoreInput(true).
+			Role(ui.RoleTab).Label("Tab: " + name).Checked(on)
+		if dirty {
+			title.Description("Unsaved changes")
 		}
-		if on {
-			label.TextColor(t.Text)
-		} else {
-			label.TextColor(t.TextMuted)
+		title.Children(func() {
+			ui.Icon(c, tabGlyph(tab)).Size(16, 16).Shrink(0).TextColor(icon)
+			text := name
+			if dirty {
+				text = dirtyMark + text
+			}
+			label := ui.Text(c, text).FontSize(13).SingleLine().MinWidth(0).Grow(1)
+			if tab.ephemeral {
+				label.Italic()
+			}
+			if on {
+				label.TextColor(t.Text)
+			} else {
+				label.TextColor(t.TextMuted)
+			}
+		})
+		if title.Clicked() {
+			a.activate(tab.id)
 		}
-		closeBtn := ui.Button(c, "").Size(16, 16).Padding(0).Radius(4).AlignItems(ui.Center).Justify(ui.Center).Tooltip("Close")
+		closeBtn := ui.Button(c, "").Size(16, 16).Padding(0).Radius(4).AlignItems(ui.Center).Justify(ui.Center).Tooltip("Close").Label("Close tab " + name)
 		closeBtn.Border(0, ui.Transparent).TextColor(t.TextMuted)
 		if closeBtn.Hovered() {
 			closeBtn.Background(t.SurfacePressed).TextColor(t.Text)
@@ -423,7 +487,7 @@ func (a *App) drawTab(c *ui.Context, t *ui.Theme, tab *mainTab, first bool) {
 		}
 		if closeBtn.Clicked() {
 			closed = true
-			a.closeTab(tab.id)
+			a.requestClose(tab.id)
 		}
 	})
 	if row.DoubleClicked() {
@@ -471,13 +535,6 @@ func tabInactive(t *ui.Theme) ui.Color {
 	return t.Surface
 }
 
-func tabIcon(screen string) *ui.SVG {
-	if screen == "catalog" {
-		return IconNamed("plus")
-	}
-	return IconFor(screen)
-}
-
 func (a *App) openDetail(kind, objectKind, namespace, name, title string) {
 	a.ensureTabs()
 	parent := a.tabs.Screen(a.active)
@@ -492,7 +549,7 @@ func (a *App) openDetail(kind, objectKind, namespace, name, title string) {
 	if parent == "" {
 		parent = "overview"
 	}
-	key := kind + "\x00" + objectKind + "/" + namespace + "/" + name
+	key := detailKey(kind, objectKind, namespace, name)
 	id, created := a.tabs.ShowDetail(kind, key, title, parent)
 	if created {
 		a.mu.Lock()
@@ -571,12 +628,12 @@ func tabGlyph(tab *mainTab) *ui.SVG {
 	if tab.detail != nil {
 		switch tab.detail.kind {
 		case "logs":
-			return IconNamed("list")
+			return kit.Icon(lucide.List)
 		case "exec":
-			return IconNamed("terminal")
+			return kit.Icon(lucide.Terminal)
 		case "yaml":
-			return IconNamed("file-cog")
+			return kit.Icon(lucide.FileCog)
 		}
 	}
-	return tabIcon(tab.screen)
+	return IconFor(tab.screen)
 }

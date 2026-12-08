@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"helm.sh/helm/v3/pkg/action"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
@@ -54,11 +55,30 @@ type Session struct {
 	watchCancel context.CancelFunc
 	factory     any
 	watchSync   []namedSync
+
+	// access caches CanI answers for the open context. openContext clears it.
+	access map[accessKey]bool
+
+	// ctxGen counts context switches. WatchResource drops callbacks from an
+	// older generation; openContext cancels every resWatches entry.
+	ctxGen     uint64
+	resWatchID uint64
+	resWatches map[uint64]context.CancelFunc
+
+	// helmConfigFor replaces helmConfig in tests, mirroring helmMutate.
+	helmConfigFor func(namespace string) (*action.Configuration, error)
 }
 
 // NewSession returns a session that has not opened a context yet.
 func NewSession() *Session {
 	return &Session{}
+}
+
+// NewSessionAt returns a session whose Use writes the selected context to
+// statePath instead of StatePath(). Tests use it so a live run never
+// overwrites the file the MCP process reads.
+func NewSessionAt(statePath string) *Session {
+	return &Session{statePath: statePath}
 }
 
 // StatePath is the file Use writes and the MCP process reads.
@@ -254,6 +274,21 @@ func (s *Session) Clientset() (kubernetes.Interface, error) {
 	return s.clientset()
 }
 
+// ClientsetForContext atomically verifies the selected context and captures
+// its client, which stays bound to that context if the Session is switched
+// while a request is in flight.
+func (s *Session) ClientsetForContext(expected string) (kubernetes.Interface, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.name != expected {
+		return nil, errors.New("kube context changed before the request")
+	}
+	if s.cs == nil {
+		return nil, ErrNoContext
+	}
+	return s.cs, nil
+}
+
 func (s *Session) dynamicClient() (dynamic.Interface, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -351,8 +386,10 @@ func (s *Session) openContext(ctx context.Context, name string) error {
 
 	s.mu.Lock()
 	s.stopWatchLocked()
+	s.stopResourceWatchesLocked()
 	s.name = name
 	s.namespace = ns
+	s.access = nil
 	s.cfg = cfg
 	s.cs = cs
 	s.dyn = dyn

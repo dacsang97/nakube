@@ -70,12 +70,24 @@ type Row struct {
 	Namespace string
 	Name      string
 	Status    Status
-	Ready     int32
-	Desired   int32
-	Created   time.Time
+	// Ready of Desired counts pods: a controller's ready pods of those it
+	// wants, a pod 1 of 1 when it is ready. The summaries add these up.
+	Ready   int32
+	Desired int32
+	// ReadyContainers of Containers is a pod's own READY, as kubectl
+	// prints it.
+	ReadyContainers int32
+	Containers      int32
+	Created         time.Time
 }
 
+// ReadyText is the row's READY as kubectl prints it: a pod's ready
+// containers of all of them ("2/2"), a controller's ready pods of those it
+// wants.
 func (r Row) ReadyText() string {
+	if r.Containers > 0 {
+		return fmt.Sprintf("%d/%d", r.ReadyContainers, r.Containers)
+	}
 	if r.Desired <= 0 {
 		return "—"
 	}
@@ -110,11 +122,11 @@ type Page struct {
 	Desired   int32
 }
 
-func Build(objects []runtime.Object, query string, filter int, sortBy string, descending bool, namespace string) Page {
+func Build(objects []runtime.Object, query string, filter int, sortBy string, descending bool) Page {
 	page := Page{Kinds: kindSummaries()}
 	for _, object := range objects {
 		row, ok := normalize(object)
-		if !ok || namespace != "" && row.Namespace != namespace {
+		if !ok {
 			continue
 		}
 		page.Total++
@@ -226,7 +238,14 @@ func normalize(object runtime.Object) (Row, bool) {
 		case corev1.PodFailed:
 			status = StatusFailed
 		}
-		return newRow("pods", "Pod", item.Namespace, item.Name, item.CreationTimestamp.Time, status, ready, 1), true
+		row := newRow("pods", "Pod", item.Namespace, item.Name, item.CreationTimestamp.Time, status, ready, 1)
+		for _, cs := range item.Status.ContainerStatuses {
+			if cs.Ready {
+				row.ReadyContainers++
+			}
+		}
+		row.Containers = int32(len(item.Spec.Containers))
+		return row, true
 	case *appsv1.Deployment:
 		desired := replicas(item.Spec.Replicas)
 		status := replicaStatus(item.Status.ReadyReplicas, desired)

@@ -2,11 +2,13 @@ package nodes
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	lucide "github.com/opengoui/icons/name"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -30,7 +32,27 @@ const (
 	All = iota
 	Ready
 	NotReady
+	Cordoned
 )
+
+// CordonedTip explains the Cordoned badge wherever a node shows it.
+const CordonedTip = "Cordoned: the node is unschedulable, so new pods won't be scheduled here"
+
+// CordonedBadge is the amber badge of a cordoned node, as Lens's Status
+// column shows it, in the table, the drawer and wherever a node is named.
+var CordonedBadge = kit.Chip{Text: "Cordoned", Tone: kit.ToneWarn, Icon: lucide.Ban, Tip: CordonedTip}
+
+// Badges are a node's status badges: its readiness (Ready green, NotReady
+// red, Unknown muted), then CordonedBadge when spec.unschedulable is set,
+// side by side.
+func Badges(node *corev1.Node) []kit.Chip {
+	status, tone := nodeStatus(node)
+	out := []kit.Chip{{Text: status, Tone: tone}}
+	if node.Spec.Unschedulable {
+		out = append(out, CordonedBadge)
+	}
+	return out
+}
 
 // Sample is one node's metrics reading. A node absent from the map was not
 // in the sample; it is not a zero.
@@ -45,12 +67,15 @@ type Page struct {
 	Total int
 }
 
-// Row is one node. Detail is what the table cannot show.
+// Row is one node. Detail is what the table cannot show. Status is the
+// readiness; Cordoned is spec.unschedulable, and Badges show both.
 type Row struct {
 	Key        string
 	Name       string
 	Status     string
 	StatusTone kit.Tone
+	Cordoned   bool
+	Badges     []kit.Chip
 	Roles      string
 	Version    string
 	Age        string
@@ -74,7 +99,7 @@ type Row struct {
 }
 
 // Filters is the status switch.
-func Filters() []string { return []string{"All", "Ready", "Not ready"} }
+func Filters() []string { return []string{"All", "Ready", "Not ready", "Cordoned"} }
 
 // Build lists nodes. column and desc are the table sort; an empty column
 // sorts by name. Metrics that were not sampled stay unknown.
@@ -87,7 +112,7 @@ func Build(items []*corev1.Node, usage map[string]Sample, query string, filter i
 		}
 		total++
 		row := rowFrom(node, usage[node.Name], usageHas(usage, node.Name), now)
-		if !kit.Match(query, row.search) || !statusFilter(row.Status, filter) {
+		if !kit.Match(query, row.search) || !statusFilter(row, filter) {
 			continue
 		}
 		rows = append(rows, row)
@@ -117,6 +142,8 @@ func rowFrom(node *corev1.Node, sample Sample, known bool, now time.Time) Row {
 		Name:       node.Name,
 		Status:     status,
 		StatusTone: tone,
+		Cordoned:   node.Spec.Unschedulable,
+		Badges:     Badges(node),
 		Roles:      strings.Join(roleList, ", "),
 		Version:    version,
 		Age:        kit.Age(node.CreationTimestamp.Time, now),
@@ -135,16 +162,20 @@ func rowFrom(node *corev1.Node, sample Sample, known bool, now time.Time) Row {
 		row.CPUKnown = true
 		row.CPU = float64(sample.CPUMilli)
 		row.CPUMax = float64(cpuMax)
-		row.CPUTip = usageTip("CPU", milliText(sample.CPUMilli), milliText(cpuMax), row.CPU, row.CPUMax)
+		row.CPUTip = usageTip("CPU", kit.MilliText(sample.CPUMilli), kit.MilliText(cpuMax), row.CPU, row.CPUMax)
 	}
 	if known && memOK {
 		row.MemKnown = true
 		row.Mem = float64(sample.MemoryBytes)
 		row.MemMax = float64(memMax)
-		row.MemTip = usageTip("Memory", byteText(sample.MemoryBytes), byteText(memMax), row.Mem, row.MemMax)
+		row.MemTip = usageTip("Memory", kit.ByteText(sample.MemoryBytes), kit.ByteText(memMax), row.Mem, row.MemMax)
+	}
+	cordon := ""
+	if row.Cordoned {
+		cordon = "Cordoned unschedulable"
 	}
 	row.search = strings.Join([]string{
-		row.Name, row.Status, row.Roles, row.Version, row.condText, strings.Join(taints, " "),
+		row.Name, StatusText(node), cordon, row.Roles, row.Version, row.condText, strings.Join(taints, " "),
 		strings.Join(addresses(node), " "),
 	}, " ")
 	row.Detail = detail(node, row, conds, taints)
@@ -152,8 +183,17 @@ func rowFrom(node *corev1.Node, sample Sample, known bool, now time.Time) Row {
 }
 
 func detail(node *corev1.Node, row Row, conds []cond, taints []string) kit.Detail {
+	schedulable := kit.Fact{Label: "Schedulable", Value: "Yes", Tone: kit.ToneOK}
+	if row.Cordoned {
+		schedulable = kit.Fact{Label: "Schedulable", Value: "No (cordoned)", Tone: kit.ToneWarn}
+	}
+	statusTone := row.StatusTone
+	if row.Cordoned && statusTone == kit.ToneOK {
+		statusTone = kit.ToneWarn
+	}
 	facts := []kit.Fact{
-		{Label: "Status", Value: row.Status, Tone: row.StatusTone},
+		{Label: "Status", Value: StatusText(node), Tone: statusTone},
+		schedulable,
 		{Label: "Roles", Value: row.Roles},
 		{Label: "Age", Value: row.Age},
 	}
@@ -163,7 +203,7 @@ func detail(node *corev1.Node, row Row, conds []cond, taints []string) kit.Detai
 	groups := []kit.Group{
 		{Title: "Capacity", Facts: resourceFacts(node.Status.Capacity)},
 		{Title: "Allocatable", Facts: resourceFacts(node.Status.Allocatable)},
-		{Title: "Conditions", Chips: row.Conditions, Lines: condMessages(conds)},
+		{Title: "Conditions", Facts: condFacts(conds)},
 		{Title: "Taints", Lines: taints},
 		{Title: "System", Facts: systemFacts(node)},
 		{Title: "Addresses", Lines: addresses(node)},
@@ -171,12 +211,14 @@ func detail(node *corev1.Node, row Row, conds []cond, taints []string) kit.Detai
 	return kit.Detail{Title: row.Name, Facts: facts, Groups: groups}
 }
 
-func statusFilter(status string, filter int) bool {
+func statusFilter(row Row, filter int) bool {
 	switch filter {
 	case Ready:
-		return status == "Ready"
+		return row.Status == "Ready"
 	case NotReady:
-		return status != "Ready"
+		return row.Status != "Ready"
+	case Cordoned:
+		return row.Cordoned
 	default:
 		return true
 	}
@@ -233,11 +275,23 @@ type cond struct {
 	Tone          kit.Tone
 }
 
+// schedulingDisabled is the condition kubectl adds for a cordoned node.
+const schedulingDisabled = "SchedulingDisabled"
+
+// StatusText is the node's status as kubectl prints it: its readiness,
+// then ",SchedulingDisabled" for a cordoned node ("Ready,SchedulingDisabled").
+func StatusText(node *corev1.Node) string {
+	status, _ := nodeStatus(node)
+	if node.Spec.Unschedulable {
+		return status + "," + schedulingDisabled
+	}
+	return status
+}
+
+// activeConditions are the node's true conditions, Ready first, then
+// SchedulingDisabled for a cordoned node, as kubectl lists them.
 func activeConditions(node *corev1.Node) []cond {
 	var out []cond
-	if node.Spec.Unschedulable {
-		out = append(out, cond{Type: "SchedulingDisabled", Tone: kit.ToneWarn})
-	}
 	items := append([]corev1.NodeCondition(nil), node.Status.Conditions...)
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].Type == corev1.NodeReady {
@@ -254,6 +308,13 @@ func activeConditions(node *corev1.Node) []cond {
 		}
 		out = append(out, cond{Type: string(item.Type), Message: item.Message, Tone: conditionTone(string(item.Type))})
 	}
+	if node.Spec.Unschedulable {
+		at := 0
+		if len(out) > 0 && out[0].Type == string(corev1.NodeReady) {
+			at = 1
+		}
+		out = slices.Insert(out, at, cond{Type: schedulingDisabled, Tone: kit.ToneWarn})
+	}
 	return out
 }
 
@@ -261,7 +322,7 @@ func conditionTone(kind string) kit.Tone {
 	switch kind {
 	case "Ready":
 		return kit.ToneOK
-	case "MemoryPressure", "DiskPressure", "PIDPressure", "SchedulingDisabled":
+	case "MemoryPressure", "DiskPressure", "PIDPressure":
 		return kit.ToneWarn
 	case "OutOfDisk", "NetworkUnavailable":
 		return kit.ToneBad
@@ -274,6 +335,9 @@ func condChips(conds []cond) []kit.Chip {
 	out := make([]kit.Chip, len(conds))
 	for i, item := range conds {
 		out[i] = kit.Chip{Text: item.Type, Tone: item.Tone}
+		if item.Type == schedulingDisabled {
+			out[i].Tip = CordonedTip
+		}
 	}
 	return out
 }
@@ -286,15 +350,24 @@ func condText(conds []cond) string {
 	return strings.Join(names, " ")
 }
 
-func condMessages(conds []cond) []string {
-	var out []string
+// condFacts are the node's other true conditions, each once with its
+// message: Ready and SchedulingDisabled are its Status already.
+func condFacts(conds []cond) []kit.Fact {
+	var out []kit.Fact
 	for _, item := range conds {
-		if item.Message == "" {
+		if item.Type == string(corev1.NodeReady) || item.Type == schedulingDisabled {
 			continue
 		}
-		out = append(out, item.Type+": "+item.Message)
+		out = append(out, kit.Fact{Label: item.Type, Value: orTrue(item.Message), Tone: item.Tone})
 	}
 	return out
+}
+
+func orTrue(message string) string {
+	if message == "" {
+		return "True"
+	}
+	return message
 }
 
 func taintLines(taints []corev1.Taint) []string {
@@ -360,7 +433,7 @@ func cpuResource(list corev1.ResourceList) string {
 	if !ok {
 		return ""
 	}
-	return milliText(q.MilliValue())
+	return kit.MilliText(q.MilliValue())
 }
 
 func bytesResource(list corev1.ResourceList, name corev1.ResourceName) string {
@@ -368,7 +441,7 @@ func bytesResource(list corev1.ResourceList, name corev1.ResourceName) string {
 	if !ok {
 		return ""
 	}
-	return byteText(q.Value())
+	return kit.ByteText(q.Value())
 }
 
 func countResource(list corev1.ResourceList, name corev1.ResourceName) string {
@@ -402,31 +475,6 @@ func usageTip(kind, used, total string, value, hi float64) string {
 	return fmt.Sprintf("%s %s / %s, %.0f%%", kind, used, total, value/hi*100)
 }
 
-func milliText(milli int64) string {
-	if milli%1000 == 0 {
-		return strconv.FormatInt(milli/1000, 10)
-	}
-	return strconv.FormatInt(milli, 10) + "m"
-}
-
-func byteText(n int64) string {
-	const (
-		ki = 1024
-		mi = 1024 * ki
-		gi = 1024 * mi
-	)
-	switch {
-	case n >= gi:
-		return fmt.Sprintf("%.1f Gi", float64(n)/float64(gi))
-	case n >= mi:
-		return fmt.Sprintf("%.1f Mi", float64(n)/float64(mi))
-	case n >= ki:
-		return fmt.Sprintf("%.1f Ki", float64(n)/float64(ki))
-	default:
-		return fmt.Sprintf("%d B", n)
-	}
-}
-
 func sortRows(rows []Row, column string, desc bool) {
 	if column == "" {
 		column = ColName
@@ -451,7 +499,11 @@ func compare(a, b Row, column string, desc bool) int {
 	case ColTaints:
 		return kit.CompareFloat(float64(a.taintN), float64(b.taintN), desc)
 	case ColStatus:
-		return kit.CompareText(a.Status, b.Status, desc)
+		// Ready before NotReady, a cordoned node after its schedulable peers.
+		if c := kit.CompareText(a.Status, b.Status, desc); c != 0 {
+			return c
+		}
+		return kit.CompareText(strconv.FormatBool(a.Cordoned), strconv.FormatBool(b.Cordoned), desc)
 	case ColRoles:
 		return kit.CompareText(a.Roles, b.Roles, desc)
 	case ColVersion:

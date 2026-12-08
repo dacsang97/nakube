@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 	"github.com/dacsang97/nakube/internal/views/resource"
 	"github.com/dacsang97/nakube/internal/views/workloads"
 )
@@ -29,8 +30,13 @@ type listRow struct {
 	Forward   *cluster.Forward
 }
 
+// panelResourceActions returns the detail header's edit and remove actions.
+// A remove action the user may not perform is left out.
 func (a *App) panelResourceActions(row listRow) (func(), func()) {
 	editAction, removeAction := resource.HeaderActions(row.Identity.Kind)
+	if removeAction != "" && !a.actionAllowed(row, removeAction) {
+		removeAction = ""
+	}
 	action := func(name string) func() {
 		if name == "" {
 			return nil
@@ -51,6 +57,7 @@ type listSnap struct {
 }
 
 func (a *App) drawMain(c *ui.Context, t *ui.Theme, id string, snap listSnap) {
+	a.syncLiveWatch(id)
 	if a.mode == "logs" {
 		a.drawLogs(c, t)
 		return
@@ -82,97 +89,132 @@ func (a *App) drawMain(c *ui.Context, t *ui.Theme, id string, snap listSnap) {
 	a.drawList(c, t, id, snap)
 }
 
-func namespaceScopedScreen(id string) bool {
-	switch id {
-	case "workloads", "events":
-		return true
-	case "", "overview", "nodes", "namespaces", "helm", "port-forwards", "settings", "catalog":
-		return false
-	}
-	if isArgoScreen(id) {
-		return false
-	}
-	if strings.HasPrefix(id, "istio-") || workloadKind(id).Kind != "" {
-		return true
-	}
-	_, ok := LookupKind(id)
-	return ok
-}
-
-func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSnap) {
+// listTable is the data drawList shows: the columns, with placeholders
+// while the first load runs, and the rows as resource rows.
+func listTable(id string, snap listSnap) ([]string, []resource.Row) {
 	cols := snap.columns
 	if snap.loading && len(cols) == 0 {
-		cols = placeholderColumns(selected)
+		cols = placeholderColumns(id)
 	}
 	rows := make([]resource.Row, len(snap.rows))
 	for i, row := range snap.rows {
 		rows[i] = resource.Row{Kind: row.Identity.Kind, Name: row.Name, Cells: row.Cells}
 	}
-	var headerControl func(*ui.Context, *ui.Theme)
-	if namespaceScopedScreen(selected) {
-		headerControl = a.drawNamespaceSelector
-	}
-	list := resource.List{
-		Title:         labelFor(selected),
-		Err:           snap.err,
-		Notice:        snap.notice,
-		Empty:         emptyText(selected),
-		Loading:       snap.loading,
-		Columns:       cols,
-		Rows:          rows,
-		Selected:      &a.row,
-		ScaleTo:       &a.scaleTo,
-		Local:         &a.forwardLocal,
-		Remote:        &a.forwardRemote,
-		Revision:      &a.rollbackRev,
-		HeaderControl: headerControl,
-		OnAction: func(index int, action string) {
-			if index < 0 || index >= len(snap.rows) {
-				return
-			}
-			a.runAction(snap.rows[index], action)
-		},
-	}
-	selection := resource.Draw(c, t, list)
-	if selection.Valid {
-		row := snap.rows[selection.Index]
-		onEdit, onRemove := a.panelResourceActions(row)
-		a.offerDetailPanel(selection.Changed, true, shellDetailPanel{
-			title:    row.Identity.Kind + ": " + row.Name,
-			label:    row.Identity.Kind + " details panel",
-			copyText: row.Name,
-			onEdit:   onEdit,
-			onRemove: onRemove,
-			draw: func(c *ui.Context, t *ui.Theme) {
-				if row.Identity.Kind == "Pod" {
-					a.drawPodMetrics(c, t, row.Namespace, row.Name)
-				}
-				a.drawForwardOpenAction(c, t, row.Forward)
-				resource.Detail(c, t, list, selection.Index)
-			},
-		})
-	} else {
-		a.offerDetailPanel(selection.Changed, false, shellDetailPanel{})
-	}
+	return cols, rows
 }
 
-func (a *App) drawForwardOpenAction(c *ui.Context, t *ui.Theme, forward *cluster.Forward) {
-	if forward == nil || forward.Local == 0 || forward.Status() != "Active" {
-		return
+func indexOfString(items []string, item string) int {
+	for i, v := range items {
+		if v == item {
+			return i
+		}
 	}
+	return -1
+}
+
+// listRowKey is the identity a row's selection follows across re-sorts
+// and refiltering. Kubernetes objects are unique by kind, namespace and
+// name; a forward is not (one pod can forward several ports), so it keys
+// by its endpoints.
+func listRowKey(row listRow) string {
+	if row.Forward != nil {
+		return fmt.Sprintf("forward/%s/%s/%s/%d/%d", row.Forward.Context, row.Forward.Namespace, row.Forward.Pod, row.Forward.Local, row.Forward.Remote)
+	}
+	return row.Identity.Kind + "/" + row.Namespace + "/" + row.Name
+}
+
+func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSnap) {
+	cols, rows := listTable(selected, snap)
 	a.mu.Lock()
-	current := a.current
+	filtered := a.namespaceFilteredLocked(selected)
 	a.mu.Unlock()
-	if forward.Context != current {
-		return
+	var tools func()
+	if filtered {
+		tools = a.namespaceSelector(c, t)
 	}
-	destination := fmt.Sprintf("http://127.0.0.1:%d", forward.Local)
-	if ui.Button(c, destination).MinHeight(32).Background(t.Accent).TextColor(t.AccentText).
-		Tooltip("Open " + destination).Label("Open " + destination + " in browser").Clicked() {
-		a.openForward(forward.Local)
+	if a.listSort.Column == "" {
+		// Name where there is one; Port Forwards have none — their rows
+		// are named by the pod, so that is their natural order.
+		a.listSort = ui.SortOrder{Column: "Name"}
+		if indexOfString(cols, "Name") < 0 && indexOfString(cols, "Pod") >= 0 {
+			a.listSort = ui.SortOrder{Column: "Pod"}
+		}
+	}
+	// The selection keys order as the table does: the query's matches
+	// sorted as the sort says, one pipeline (resource.Visible) here and
+	// in Draw. The sort drawn with is captured for selectedRowLocked: a
+	// header click mutates a.listSort while this pass builds, but the rows
+	// it shows reorder next pass, so resolutions inside this pass must use
+	// the sort they were drawn by.
+	a.sortDrawn = a.listSort
+	shown := resource.Visible(cols, rows, a.listQuery, a.listSort)
+	keys := make([]string, len(shown))
+	for i, vi := range shown {
+		keys[i] = listRowKey(snap.rows[vi])
+	}
+	a.bindList(selected, keys)
+	list := resource.List{
+		Title:   labelFor(selected),
+		Err:     snap.err,
+		Notice:  snap.notice,
+		Empty:   a.emptyListText(selected),
+		Loading: snap.loading,
+		Columns: cols,
+		Rows:    rows,
+		State:   &a.listState,
+		Query:   &a.listQuery,
+		Tools:   tools,
+	}
+	if !isLive(selected) {
+		list.OnRefresh = func() { a.loadList(selected) }
+	}
+	if selected != "helm" && selected != "port-forwards" {
+		// Every Kubernetes object list, CRD screens included, can start a
+		// new resource; Helm releases and forwards are not API objects.
+		list.OnCreate = a.OpenCreate
+	}
+	// a.row is a position among the visible rows; Draw maps it back, so
+	// selection.Index always indexes snap.rows.
+	selection := resource.Draw(c, t, list)
+	if selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(snap.rows[selection.Index].Identity)
+	}
+	if !snap.loading || len(snap.rows) > 0 {
+		// A reload empties the rows while it runs; clearing the key then
+		// would drop the selection of a list that comes back unchanged.
+		a.finishInspect(selected, keys)
 	}
 }
 
+// selectedRowLocked is the row the list selection points at. a.row is a
+// position among the rows drawList shows (after the namespace filter, the
+// search query and the sort), not an index into a.listRows; this resolves
+// it through the same resource.Visible pipeline Draw orders them by.
+// Callers hold a.mu.
+func (a *App) selectedRowLocked(id string) (listRow, bool) {
+	snap := a.snapshotLocked(id)
+	cols, rows := listTable(id, snap)
+	shown := resource.Visible(cols, rows, a.listQuery, a.sortDrawn)
+	idx := a.row
+	if idx < 0 || idx >= len(shown) {
+		return listRow{}, false
+	}
+	return snap.rows[shown[idx]], true
+}
+
+// namespaceFilteredLocked reports a screen whose rows follow the namespace
+// selection and which shows the selector. Callers hold a.mu.
+func (a *App) namespaceFilteredLocked(id string) bool {
+	switch {
+	case id == "pods", id == "workloads", id == "events", id == "helm", isControllerScreen(id), strings.HasPrefix(id, "istio-"):
+		return true
+	}
+	kind, ok := a.kindForScreenLocked(id)
+	return ok && !kind.Cluster
+}
+
+// emptyText is the empty text of a list that is not a plain Kubernetes
+// list, "" for one that is (emptyListText).
 func emptyText(id string) string {
 	switch id {
 	case "port-forwards":
@@ -180,8 +222,42 @@ func emptyText(id string) string {
 	case "helm":
 		return "No releases"
 	default:
-		return "None"
+		return ""
 	}
+}
+
+// emptyListText is what a list with no rows says: "No services in
+// default, kube-system", "No services in any namespace", or "No nodes" for
+// a cluster-wide list.
+func (a *App) emptyListText(id string) string {
+	if text := emptyText(id); text != "" {
+		return text
+	}
+	noun := strings.ToLower(labelFor(id))
+	a.mu.Lock()
+	filtered := a.namespaceFilteredLocked(id)
+	sel := a.namespaceSelectionLocked()
+	a.mu.Unlock()
+	if !filtered {
+		return "No " + noun
+	}
+	return "No " + noun + " in " + scopeText(sel)
+}
+
+// scopeText names the namespaces a list shows: the chosen ones, or "any
+// namespace".
+func scopeText(sel map[string]bool) string {
+	names := make([]string, 0, len(sel))
+	for name, on := range sel {
+		if on {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "any namespace"
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 func watchKind(id string) string {
@@ -194,9 +270,11 @@ func watchKind(id string) string {
 		return "Namespace"
 	case "events":
 		return "Event"
-	default:
-		return ""
 	}
+	if isControllerScreen(id) {
+		return workloadKind(id).Kind
+	}
+	return ""
 }
 
 func placeholderColumns(id string) []string {
@@ -205,41 +283,43 @@ func placeholderColumns(id string) []string {
 		return []string{"Namespace", "Name", "Chart", "Revision", "Status"}
 	case "argo-applications":
 		return []string{"Namespace", "Name", "Sync", "Health"}
-	case "pods":
-		return []string{"Namespace", "Name", "Phase", "Ready"}
 	case "workloads":
 		return []string{"Phase", "Pods"}
 	case "port-forwards":
 		return []string{"Context", "Namespace", "Pod", "Local", "Remote", "Status"}
-	default:
-		return []string{"Namespace", "Name", "Age"}
 	}
+	if isControllerScreen(id) {
+		return append([]string{"Namespace", "Name"}, controllerColumns(workloadKind(id).Kind)...)
+	}
+	return genericColumns()
 }
 
-func (a *App) runAction(row listRow, action string) {
-	switch action {
-	case "logs":
-		if container, ok := a.singlePodContainer(row.Namespace, row.Name); ok {
-			a.openPodLogs(row.Namespace, row.Name, container)
-		} else {
-			a.setErr("choose a container for logs")
-		}
-	case "exec":
-		if container, ok := a.singlePodContainer(row.Namespace, row.Name); ok {
-			a.openPodShell(row.Namespace, row.Name, container)
-		} else {
-			a.setErr("choose a container for shell")
-		}
-	case "yaml":
-		a.openYAML(row.Identity)
-	case "forward":
-		a.startForward(row)
-	case "stop":
-		a.stopForward(row.Forward)
-	default:
-		a.ask(row, action)
-	}
+// directActions run at once; every other action opens a confirm dialog and
+// runs through runConfirmed.
+var directActions = map[string]func(*App, listRow){
+	"logs":    func(a *App, row listRow) { a.openRowLogs(row) },
+	"exec":    func(a *App, row listRow) { a.openExec(row.Namespace, row.Name, "") },
+	"yaml":    func(a *App, row listRow) { a.openYAML(row.Identity) },
+	"forward": func(a *App, row listRow) { a.startForward(row) },
+	"stop":    func(a *App, row listRow) { a.stopForward(row.Forward) },
+	"upgrade": func(a *App, row listRow) { a.openHelmUpgrade(row.Namespace, row.Name) },
 }
+
+// errUnknownAction marks an action runConfirmed has no branch for.
+var errUnknownAction = errors.New("unknown action")
+
+func (a *App) runAction(row listRow, action string) {
+	if run, ok := directActions[action]; ok {
+		run(a, row)
+		return
+	}
+	a.ask(row, action)
+}
+
+// drainDefaults are the options a drain dialog captures: DaemonSet pods and
+// emptyDir data are expected on most nodes, like Lens's drain. Unmanaged pods
+// still refuse the drain.
+var drainDefaults = cluster.DrainOptions{IgnoreDaemonSets: true, DeleteEmptyDirData: true}
 
 func (a *App) ask(row listRow, action string) {
 	c := Confirm{
@@ -250,21 +330,23 @@ func (a *App) ask(row listRow, action string) {
 		Action:    action,
 		GVR:       row.Identity.GVR,
 	}
-	if action == "scale" {
+	switch action {
+	case "scale":
 		n, err := strconv.Atoi(strings.TrimSpace(a.scaleTo))
 		if err != nil || n < 0 {
 			a.setErr("replicas must be a number")
 			return
 		}
 		c.Replicas = int32(n)
-	}
-	if action == "rollback" {
+	case "rollback":
 		n, err := strconv.ParseInt(strings.TrimSpace(a.rollbackRev), 10, 64)
 		if err != nil || n < 0 {
 			a.setErr("revision must be a number")
 			return
 		}
 		c.Revision = n
+	case "drain":
+		c.Drain = drainDefaults
 	}
 	a.mu.Lock()
 	a.confirm = &c
@@ -280,13 +362,17 @@ func (a *App) applyConfirm() {
 	}
 	c := *a.confirm
 	a.confirm.Open = false
-	selected := a.selected
+	selected, owner := a.selected, a.active
 	a.mu.Unlock()
 	go func() {
 		err := a.runConfirmed(c)
 		if err != nil {
 			a.setErr(publicError(err))
 			return
+		}
+		switch c.Action {
+		case "delete", "evict", "uninstall":
+			a.dropNavFor(owner, cluster.Identity{Kind: c.Kind, Namespace: c.Namespace, Name: c.Name})
 		}
 		a.setErr("")
 		a.loadList(selected)
@@ -306,6 +392,21 @@ func (a *App) runConfirmed(c Confirm) error {
 		return a.session.Restart(ctx, id)
 	case "scale":
 		return a.session.Scale(ctx, id, c.Replicas)
+	case "cordon":
+		return a.session.Cordon(ctx, c.Name, true)
+	case "uncordon":
+		return a.session.Cordon(ctx, c.Name, false)
+	case "drain":
+		return a.session.Drain(ctx, c.Name, c.Drain)
+	case "evict":
+		return a.session.EvictPod(ctx, c.Namespace, c.Name)
+	case "trigger":
+		_, err := a.session.TriggerCronJob(ctx, c.Namespace, c.Name)
+		return err
+	case "suspend":
+		return a.session.SetCronJobSuspend(ctx, c.Namespace, c.Name, true)
+	case "resume":
+		return a.session.SetCronJobSuspend(ctx, c.Namespace, c.Name, false)
 	case "sync":
 		return a.session.SyncArgo(ctx, c.Namespace, c.Name, cluster.ArgoSyncOptions{Revision: c.SyncRevision, Prune: c.Prune})
 	case "sync-drift":
@@ -324,7 +425,7 @@ func (a *App) runConfirmed(c Confirm) error {
 	case "uninstall":
 		return a.session.HelmUninstall(ctx, c.Namespace, c.Name)
 	default:
-		return fmt.Errorf("unknown action %s", c.Action)
+		return fmt.Errorf("%w %s", errUnknownAction, c.Action)
 	}
 }
 
@@ -659,8 +760,6 @@ func (a *App) loadList(id string) {
 		}
 		a.bodies[tabID] = b
 	}
-	namespace := a.nsFilter
-	b.nsFilter = namespace
 	b.listGen++
 	gen := b.listGen
 	b.listID = id
@@ -678,7 +777,7 @@ func (a *App) loadList(id string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		cols, rows, notice, err := a.fetchList(ctx, id, namespace)
+		cols, rows, notice, err := a.fetchList(ctx, id)
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		b := a.bodies[tabID]
@@ -703,40 +802,48 @@ func (a *App) loadList(id string) {
 
 func isLive(id string) bool {
 	switch id {
-	case "", "overview", "workloads", "pods", "nodes", "namespaces", "events", "port-forwards", "settings", "catalog":
+	case "", "overview", "workloads", "pods", "nodes", "namespaces", "events", "port-forwards", "settings":
 		return true
 	default:
-		return false
+		return isControllerScreen(id)
 	}
 }
 
 func (a *App) snapshotLocked(id string) listSnap {
+	filtered := a.namespaceFilteredLocked(id)
 	if isLive(id) {
 		cols, rows := a.liveRowsLocked(id)
+		if filtered {
+			rows = a.filterRowsLocked(rows)
+		}
 		return listSnap{columns: cols, rows: rows}
 	}
 	if a.listID != id {
 		return listSnap{loading: true}
 	}
 	rows := append([]listRow(nil), a.listRows...)
+	if filtered {
+		rows = a.filterRowsLocked(rows)
+	}
 	return listSnap{columns: append([]string(nil), a.listCols...), rows: rows, loading: a.listLoading, err: a.listErr, notice: a.listNotice}
 }
 
 func (a *App) liveRowsLocked(id string) ([]string, []listRow) {
-	switch id {
-	case "workloads":
-		return nil, nil
-	case "pods":
-		cols, rows := podTable(a.pods)
-		return cols, filterListRows(rows, a.nsFilter)
-	case "port-forwards":
+	switch {
+	case id == "port-forwards":
 		return forwardTableForContext(a.forwards, a.current)
+	case isControllerScreen(id):
+		return controllerTable(id, a.workloadObjects, time.Now())
 	default:
+		// workloads draws its own page; nodes, namespaces, and events are
+		// inspect screens.
 		return nil, nil
 	}
 }
 
-func (a *App) fetchList(ctx context.Context, id, namespace string) ([]string, []listRow, string, error) {
+const crdMissing = "CRD is not installed"
+
+func (a *App) fetchList(ctx context.Context, id string) ([]string, []listRow, string, error) {
 	switch {
 	case id == "helm":
 		rels, err := a.session.HelmList(ctx)
@@ -745,176 +852,91 @@ func (a *App) fetchList(ctx context.Context, id, namespace string) ([]string, []
 		}
 		return helmRows(rels)
 	case strings.HasPrefix(id, "istio-"):
-		return a.istioRows(ctx, id, namespace)
-	case workloadKind(id).Kind != "":
-		return a.genericRows(ctx, workloadKind(id), "", namespace)
-	default:
-		kind, ok := LookupKind(id)
-		if !ok {
-			return nil, nil, "", fmt.Errorf("unknown screen %s", id)
-		}
-		notice := ""
-		rows, err := a.session.ListGeneric(ctx, kind.GVR, "")
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				return []string{"Namespace", "Name", "Age"}, nil, "CRD is not installed", nil
-			}
-			return nil, nil, "", err
-		}
-		return genericColumns(), filterListRows(genericListRows(rows, kind.GVR, kindLabel(kind.ID)), namespace), notice, nil
+		return a.istioRows(ctx, id)
 	}
-}
-
-func (a *App) setNamespaceFilter(ns string) {
-	a.nsFilter = ns
-	a.row = -1
-	a.nsPaletteOpen = false
-	a.nsPaletteQuery = ""
-	if a.tabs != nil {
-		// Live screens rebuild every frame; cached lists must re-fetch.
-		a.loadList(a.Selected())
-	}
-	a.invalidate()
-}
-
-// namespacePaletteItems lists namespaces sorted by name, filtered by the
-// palette query. An empty query returns all.
-func (a *App) namespacePaletteItems() []string {
 	a.mu.Lock()
-	names := namespaceNames(a.namespaces)
+	kind, ok := a.kindForScreenLocked(id)
+	ready := a.crdsReady
+	ns := ""
+	if ok && !kind.Cluster {
+		ns = a.singleNamespaceLocked()
+	}
 	a.mu.Unlock()
-	all := make([]string, 0, len(names)+1)
-	all = append(all, allNamespacesLabel)
-	all = append(all, names...)
-	q := strings.ToLower(strings.TrimSpace(a.nsPaletteQuery))
-	if q == "" {
-		return all
-	}
-	out := make([]string, 0, len(all))
-	for _, name := range all {
-		if strings.Contains(strings.ToLower(name), q) {
-			out = append(out, name)
+	if !ok {
+		if _, _, cr := crScreenParts(id); cr {
+			if !ready {
+				return genericColumns(), nil, "Custom resource definitions are still loading", nil
+			}
+			return genericColumns(), nil, crdMissing, nil
 		}
+		return nil, nil, "", fmt.Errorf("unknown screen %s", id)
 	}
-	return out
+	return a.tableRows(ctx, kind, ns)
 }
 
-// drawNamespacePalette renders the Cmd/Ctrl+P overlay: a search field plus
-// the filtered namespace list. Enter applies the first match; Esc or a
-// backdrop click closes, handled by the modal.
-func (a *App) drawNamespacePalette(c *ui.Context, t *ui.Theme) {
-	if !a.nsPaletteOpen || !namespaceScopedScreen(a.Selected()) {
-		return
-	}
-	items := a.namespacePaletteItems()
-	ui.Modal(c, &a.nsPaletteOpen, func() {
-		ui.Column(c).Width(320).Padding(12).Gap(8).Children(func() {
-			ui.Row(c).Children(func() {
-				search := ui.TextInput(c, &a.nsPaletteQuery).Label("Namespace search").Placeholder("Namespace").Grow(1)
-				if search.Submitted() && len(items) > 0 {
-					a.setNamespaceFilter(a.filterForSelection(items[0]))
-				}
-			})
-			ui.Scroll(c).MaxHeight(280).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
-					for _, name := range items {
-						n := name
-						row := ui.Row(c).Height(40).Padding(0, 8).Radius(4).AlignItems(ui.Center)
-						if n == a.selectionForFilter(a.nsFilter) {
-							row.Background(t.SurfacePressed)
-						}
-						row.Children(func() {
-							ui.Text(c, n).SingleLine()
-						})
-						if row.Clicked() {
-							a.setNamespaceFilter(a.filterForSelection(n))
-						}
-					}
-					if len(items) == 0 {
-						ui.Text(c, "No matches").TextColor(t.TextMuted).Padding(8)
-					}
-				})
-			})
-		})
-	})
-}
-
-// namespaceSelectOptions builds the dropdown options: All followed by the
-// sorted namespace names.
-func (a *App) namespaceSelectOptions() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	opts := make([]string, 0, len(a.namespaces)+1)
-	opts = append(opts, allNamespacesLabel)
-	opts = append(opts, namespaceNames(a.namespaces)...)
-	return opts
-}
-
-func namespaceNames(namespaces map[string]*corev1.Namespace) []string {
-	names := make([]string, 0, len(namespaces))
-	for name := range namespaces {
-		if name != "" {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	return names
-}
-
-const allNamespacesLabel = "All namespaces"
-
-func (a *App) filterForSelection(selection string) string {
-	if selection == "" || selection == allNamespacesLabel {
-		return ""
-	}
-	return selection
-}
-
-func (a *App) selectionForFilter(filter string) string {
-	if filter == "" {
-		return allNamespacesLabel
-	}
-	return filter
-}
-
-// drawNamespaceSelector renders the namespace dropdown beside
-// list titles. Namespaces come from the informer cache, sorted by name.
-func (a *App) drawNamespaceSelector(c *ui.Context, _ *ui.Theme) {
-	opts := a.namespaceSelectOptions()
-	if len(opts) <= 2 {
-		return
-	}
-	chosen := a.selectionForFilter(a.nsFilter)
-	if ui.Combobox(c, &chosen, opts).Label("Namespace").Width(220).Shrink(0).Changed() {
-		a.setNamespaceFilter(a.filterForSelection(chosen))
-	}
-}
-
-func filterListRows(rows []listRow, namespace string) []listRow {
-	if namespace == "" {
-		return rows
-	}
-	out := make([]listRow, 0, len(rows))
-	for _, row := range rows {
-		if row.Namespace == namespace {
-			out = append(out, row)
-		}
-	}
-	return out
-}
-
-func (a *App) genericRows(ctx context.Context, kind namedKind, missing, namespace string) ([]string, []listRow, string, error) {
-	rows, err := a.session.ListGeneric(ctx, kind.GVR, "")
+// tableRows lists one kind as the server prints it. A missing API is the
+// "CRD is not installed" notice, not an error.
+func (a *App) tableRows(ctx context.Context, kind Kind, namespace string) ([]string, []listRow, string, error) {
+	table, err := a.session.ListTable(ctx, kind.GVR, namespace)
 	if err != nil {
-		if missing != "" && apierrors.IsNotFound(err) {
-			return genericColumns(), nil, missing, nil
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return genericColumns(), nil, crdMissing, nil
 		}
 		return nil, nil, "", err
 	}
-	return genericColumns(), filterListRows(genericListRows(rows, kind.GVR, kind.Kind), namespace), "", nil
+	cols, rows := tableListRows(table, kind.GVR, kind.Kind, time.Now())
+	return cols, rows, "", nil
 }
 
-func (a *App) istioRows(ctx context.Context, id, namespace string) ([]string, []listRow, string, error) {
+// tableListRows lays out a server table as Namespace, Name, the default
+// (priority 0) server columns, then Age. An empty server cell is an em
+// dash; a row with no server Age uses its creation time.
+func tableListRows(table *cluster.ResourceTable, gvr schema.GroupVersionResource, kind string, now time.Time) ([]string, []listRow) {
+	cols := []string{"Namespace", "Name"}
+	var pick []int
+	age := -1
+	for i, col := range table.Columns {
+		switch {
+		case col.Name == "Age":
+			age = i
+		case col.Priority != 0, col.Name == "Name", col.Name == "Namespace":
+		default:
+			pick = append(pick, i)
+			cols = append(cols, col.Name)
+		}
+	}
+	cols = append(cols, "Age")
+	out := make([]listRow, 0, len(table.Rows))
+	for _, r := range table.Rows {
+		cells := make([]string, 0, len(cols))
+		cells = append(cells, r.Namespace, r.Name)
+		for _, i := range pick {
+			cell := ""
+			if i < len(r.Cells) {
+				cell = r.Cells[i]
+			}
+			cells = append(cells, orDash(cell))
+		}
+		ageText := ""
+		if age >= 0 && age < len(r.Cells) {
+			ageText = r.Cells[age]
+		}
+		if ageText == "" {
+			ageText = kit.Age(r.Created, now)
+		}
+		cells = append(cells, orDash(ageText))
+		out = append(out, listRow{
+			Cells:     cells,
+			Namespace: r.Namespace,
+			Name:      r.Name,
+			Identity:  cluster.Identity{GVR: gvr, Kind: kind, Namespace: r.Namespace, Name: r.Name},
+		})
+	}
+	sortRows(out)
+	return cols, out
+}
+
+func (a *App) istioRows(ctx context.Context, id string) ([]string, []listRow, string, error) {
 	var group string
 	for _, kind := range cluster.IstioKinds {
 		if kind.ID == id {
@@ -924,23 +946,18 @@ func (a *App) istioRows(ctx context.Context, id, namespace string) ([]string, []
 	if group == "" {
 		return nil, nil, "", fmt.Errorf("unknown istio screen %s", id)
 	}
-	resource := strings.TrimPrefix(id, "istio-")
-	var last error
+	plural := strings.TrimPrefix(id, "istio-")
+	a.mu.Lock()
+	ns := a.singleNamespaceLocked()
+	a.mu.Unlock()
 	for _, ver := range []string{"v1", "v1beta1"} {
-		gvr := schema.GroupVersionResource{Group: group, Version: ver, Resource: resource}
-		rows, err := a.session.ListGeneric(ctx, gvr, "")
-		if err == nil {
-			return genericColumns(), filterListRows(genericListRows(rows, gvr, istioKindName(id)), namespace), "", nil
-		}
-		last = err
-		if !apierrors.IsNotFound(err) {
-			return nil, nil, "", err
+		kind := Kind{ID: id, Kind: istioKindName(id), GVR: schema.GroupVersionResource{Group: group, Version: ver, Resource: plural}}
+		cols, rows, notice, err := a.tableRows(ctx, kind, ns)
+		if err != nil || notice == "" {
+			return cols, rows, notice, err
 		}
 	}
-	if apierrors.IsNotFound(last) {
-		return genericColumns(), nil, "CRD is not installed", nil
-	}
-	return nil, nil, "", last
+	return genericColumns(), nil, crdMissing, nil
 }
 
 type namedKind struct {
@@ -973,26 +990,6 @@ func genericColumns() []string {
 	return []string{"Namespace", "Name", "Age"}
 }
 
-func genericListRows(rows []cluster.GenericRow, gvr schema.GroupVersionResource, kind string) []listRow {
-	out := make([]listRow, 0, len(rows))
-	now := time.Now()
-	for _, row := range rows {
-		out = append(out, listRow{
-			Cells:     []string{row.Namespace, row.Name, ageText(row.Created, now)},
-			Namespace: row.Namespace,
-			Name:      row.Name,
-			Identity:  cluster.Identity{GVR: gvr, Kind: kind, Namespace: row.Namespace, Name: row.Name},
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Namespace == out[j].Namespace {
-			return out[i].Name < out[j].Name
-		}
-		return out[i].Namespace < out[j].Namespace
-	})
-	return out
-}
-
 func helmRows(rels []cluster.HelmRelease) ([]string, []listRow, string, error) {
 	cols := []string{"Namespace", "Name", "Chart", "Revision", "Status"}
 	out := make([]listRow, 0, len(rels))
@@ -1004,57 +1001,50 @@ func helmRows(rels []cluster.HelmRelease) ([]string, []listRow, string, error) {
 			Identity:  cluster.Identity{Kind: "Release", Namespace: rel.Namespace, Name: rel.Name},
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Namespace == out[j].Namespace {
-			return out[i].Name < out[j].Name
-		}
-		return out[i].Namespace < out[j].Namespace
-	})
+	sortRows(out)
 	return cols, out, "", nil
 }
 
 func (a *App) drawWorkloads(c *ui.Context, t *ui.Theme) {
 	a.mu.Lock()
-	objects := workloadSlice(a.workloadObjects)
+	objects := a.filterObjectsLocked(workloadSlice(a.workloadObjects))
 	loading := a.errText == "" && !a.workloadsReadyLocked() && len(objects) == 0
 	contextName := a.current
 	a.mu.Unlock()
 
 	a.prepareInspect("workloads")
-	page := workloads.Build(objects, a.listQuery, a.listFilter, a.listSort.Column, a.listSort.Descending, a.nsFilter)
+	page := workloads.Build(objects, a.listQuery, a.listFilter, a.listSort.Column, a.listSort.Descending)
 	keys := make([]string, len(page.Rows))
 	for i, row := range page.Rows {
 		keys[i] = row.Key
 	}
-	a.bindList(keys)
-	selection := workloads.Draw(c, t, page, contextName, &a.listQuery, &a.listFilter, &a.listState, loading, time.Now(), a.openPage, a.drawNamespaceSelector)
-	item := selection.Row
-	kind := workloadKind(item.KindID)
-	row := listRow{
-		Namespace: item.Namespace,
-		Name:      item.Name,
-		Identity: cluster.Identity{
-			GVR:       kind.GVR,
+	a.bindList("workloads", keys)
+	selection := workloads.Draw(c, t, page, contextName, a.namespaceSelector(c, t), &a.listQuery, &a.listFilter, &a.listState, loading, time.Now(), a.openPage)
+	if item := selection.Row; selection.Valid && (selection.Changed || selection.Submitted) {
+		a.openResource(cluster.Identity{
+			GVR:       workloadKind(item.KindID).GVR,
 			Kind:      item.Kind,
 			Namespace: item.Namespace,
 			Name:      item.Name,
-		},
+		})
 	}
-	onEdit, onRemove := a.panelResourceActions(row)
-	a.offerDetailPanel(selection.Changed, selection.Valid, shellDetailPanel{
-		title:    item.Kind + ": " + item.Name,
-		label:    "Workload details panel",
-		copyText: item.Name,
-		onEdit:   onEdit,
-		onRemove: onRemove,
-		draw: func(c *ui.Context, t *ui.Theme) {
-			if item.Kind == "Pod" {
-				a.drawPodMetrics(c, t, item.Namespace, item.Name)
-			}
-			workloads.Detail(c, t, item, time.Now())
-		},
-	})
-	a.finishInspect(keys)
+	a.finishInspect("workloads", keys)
+}
+
+// filterObjectsLocked keeps watched objects inside the namespace selection.
+func (a *App) filterObjectsLocked(objects []runtime.Object) []runtime.Object {
+	sel := a.namespaceSelectionLocked()
+	if len(sel) == 0 {
+		return objects
+	}
+	out := objects[:0:0]
+	for _, obj := range objects {
+		acc, err := meta.Accessor(obj)
+		if err != nil || acc.GetNamespace() == "" || sel[acc.GetNamespace()] {
+			out = append(out, obj)
+		}
+	}
+	return out
 }
 
 func (a *App) workloadsReadyLocked() bool {
@@ -1076,33 +1066,8 @@ func workloadSlice(items map[string]runtime.Object) []runtime.Object {
 	return out
 }
 
-func podTable(pods map[string]*corev1.Pod) ([]string, []listRow) {
-	gvr := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
-	out := make([]listRow, 0, len(pods))
-	for _, pod := range pods {
-		if pod == nil {
-			continue
-		}
-		out = append(out, listRow{
-			Cells:     []string{pod.Namespace, pod.Name, string(pod.Status.Phase), readyCount(pod)},
-			Namespace: pod.Namespace,
-			Name:      pod.Name,
-			Identity:  cluster.Identity{GVR: gvr, Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name},
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Namespace == out[j].Namespace {
-			return out[i].Name < out[j].Name
-		}
-		return out[i].Namespace < out[j].Namespace
-	})
-	return []string{"Namespace", "Name", "Phase", "Ready"}, out
-}
-
-func forwardTable(items []*cluster.Forward) ([]string, []listRow) {
-	return forwardTableForContext(items, "")
-}
-
+// forwardTableForContext lists the forwards this process runs in
+// contextName; "" lists every context's.
 func forwardTableForContext(items []*cluster.Forward, contextName string) ([]string, []listRow) {
 	out := make([]listRow, 0, len(items))
 	for _, fw := range items {
@@ -1118,93 +1083,6 @@ func forwardTableForContext(items []*cluster.Forward, contextName string) ([]str
 		})
 	}
 	return []string{"Context", "Namespace", "Pod", "Local", "Remote", "Status"}, out
-}
-
-func readyCount(pod *corev1.Pod) string {
-	var ready, total int
-	for _, cs := range pod.Status.ContainerStatuses {
-		total++
-		if cs.Ready {
-			ready++
-		}
-	}
-	return fmt.Sprintf("%d/%d", ready, total)
-}
-
-func ageText(created, now time.Time) string {
-	if created.IsZero() {
-		return ""
-	}
-	d := now.Sub(created)
-	if d < 0 {
-		d = 0
-	}
-	return d.Truncate(time.Second).String()
-}
-
-func kindLabel(id string) string {
-	switch id {
-	case "nodes":
-		return "Node"
-	case "namespaces":
-		return "Namespace"
-	case "events":
-		return "Event"
-	case "leases":
-		return "Lease"
-	case "services":
-		return "Service"
-	case "ingresses":
-		return "Ingress"
-	case "endpointslices":
-		return "EndpointSlice"
-	case "networkpolicies":
-		return "NetworkPolicy"
-	case "ingressclasses":
-		return "IngressClass"
-	case "configmaps":
-		return "ConfigMap"
-	case "secrets":
-		return "Secret"
-	case "horizontalpodautoscalers":
-		return "HorizontalPodAutoscaler"
-	case "limitranges":
-		return "LimitRange"
-	case "resourcequotas":
-		return "ResourceQuota"
-	case "poddisruptionbudgets":
-		return "PodDisruptionBudget"
-	case "persistentvolumes":
-		return "PersistentVolume"
-	case "persistentvolumeclaims":
-		return "PersistentVolumeClaim"
-	case "volumeattachments":
-		return "VolumeAttachment"
-	case "storageclasses":
-		return "StorageClass"
-	case "csidrivers":
-		return "CSIDriver"
-	case "csinodes":
-		return "CSINode"
-	case "serviceaccounts":
-		return "ServiceAccount"
-	case "roles":
-		return "Role"
-	case "rolebindings":
-		return "RoleBinding"
-	case "clusterroles":
-		return "ClusterRole"
-	case "clusterrolebindings":
-		return "ClusterRoleBinding"
-	case "crds":
-		return "CustomResourceDefinition"
-	case "priorityclasses":
-		return "PriorityClass"
-	case "runtimeclasses":
-		return "RuntimeClass"
-	default:
-		return id
-	}
 }
 
 func istioKindName(id string) string {

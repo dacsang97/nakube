@@ -3,10 +3,13 @@ package desktop
 import (
 	"context"
 	"io"
+	"slices"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/dacsang97/nakube/internal/cluster"
 )
@@ -20,18 +23,27 @@ type tabBody struct {
 	row             int
 	detailPanelOpen bool
 
-	mode       string
-	logLines   []LogLine
-	logFilter  string
-	logFollow  bool
-	logPod     string
-	logGen     int
-	logLoading bool
-	logCancel  context.CancelFunc
-	execTerm   *terminal.Terminal
-	execConn   io.Closer
-	execErr    string
-	yaml       *yamlScreen
+	mode        string
+	logLines    []LogLine
+	logFilter   string
+	logFollow   bool
+	logPod      string
+	logGen      int
+	logLoading  bool
+	logCancel   context.CancelFunc
+	logList     *ui.ListState
+	logErr      string
+	logNotice   string
+	logNoticeAt time.Time
+	execTerm    *terminal.Terminal
+	execConn    io.Closer
+	execErr     string
+	yaml        *yamlScreen
+
+	execNamespace string
+	execPod       string
+	execContainer string
+	execGen       int
 
 	podEnvPod       string
 	podEnvContainer string
@@ -57,6 +69,7 @@ type tabBody struct {
 	helmDiff      *editor.DiffState
 	helmBusy      bool
 	helmDry       bool
+	helmUpgrade   bool
 	helmErr       string
 
 	syncRev     string
@@ -64,7 +77,6 @@ type tabBody struct {
 	pruneSync   bool
 
 	listGen     int
-	nsFilter    string
 	listID      string
 	listLoading bool
 	listErr     string
@@ -76,7 +88,6 @@ type tabBody struct {
 	listSort    ui.SortOrder
 	listColumns ui.TableLayout
 	listKey     string
-	listReveal  bool
 
 	argoApps          []cluster.ArgoApp
 	argoSets          []cluster.ArgoApplicationSet
@@ -92,6 +103,47 @@ type tabBody struct {
 	argoProjectsReady bool
 	argoReposReady    bool
 	argoClustersReady bool
+
+	nsFilter map[string]bool
+	nsOpen   bool
+	nsQuery  string
+	nav      []cluster.Identity
+
+	logNamespace  string
+	logContainer  string
+	logSelector   string
+	logPrevious   bool
+	logTimestamps bool
+	logSince      int64
+
+	detailKey     string
+	detailConfig  *cluster.ConfigData
+	detailSecret  *cluster.SecretInfo
+	detailObject  *unstructured.Unstructured
+	detailErr     string
+	detailLoading bool
+
+	helmVersion       string
+	helmHistory       []cluster.HelmRevision
+	helmDetail        *cluster.HelmReleaseDetail
+	helmDetailKey     string
+	helmDetailErr     string
+	helmDetailLoading bool
+	helmChartQuery    string
+	helmCharts        []cluster.HelmChart
+	helmChartsErr     string
+	helmChartsLoading bool
+}
+
+func cloneNamespaces(in map[string]bool) map[string]bool {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func newTabBody() *tabBody {
@@ -197,9 +249,17 @@ func saveInto(a *App, b *tabBody) {
 	b.logGen = a.logGen
 	b.logLoading = a.logLoading
 	b.logCancel = a.logCancel
+	b.logList = a.logList
+	b.logErr = a.logErr
+	b.logNotice = a.logNotice
+	b.logNoticeAt = a.logNoticeAt
 	b.execTerm = a.execTerm
 	b.execConn = a.execConn
 	b.execErr = a.execErr
+	b.execNamespace = a.execNamespace
+	b.execPod = a.execPod
+	b.execContainer = a.execContainer
+	b.execGen = a.execGen
 	b.yaml = a.yaml
 	b.podEnvPod = a.podEnvPod
 	b.podEnvContainer = a.podEnvContainer
@@ -219,11 +279,11 @@ func saveInto(a *App, b *tabBody) {
 	b.helmRelease = a.helmRelease
 	b.helmChart = a.helmChart
 	b.helmNamespace = a.helmNamespace
-	b.nsFilter = a.nsFilter
 	b.helmValues = a.helmValues
 	b.helmDiff = a.helmDiff
 	b.helmBusy = a.helmBusy
 	b.helmDry = a.helmDry
+	b.helmUpgrade = a.helmUpgrade
 	b.helmErr = a.helmErr
 	b.syncRev = a.syncRev
 	b.cascadeMode = a.cascadeMode
@@ -240,7 +300,6 @@ func saveInto(a *App, b *tabBody) {
 	b.listSort = a.listSort
 	b.listColumns = cloneLayout(a.listColumns)
 	b.listKey = a.listKey
-	b.listReveal = a.listReveal
 	b.argoApps = a.argoApps
 	b.argoSets = a.argoSets
 	b.argoProjects = a.argoProjects
@@ -255,6 +314,32 @@ func saveInto(a *App, b *tabBody) {
 	b.argoProjectsReady = a.argoProjectsReady
 	b.argoReposReady = a.argoReposReady
 	b.argoClustersReady = a.argoClustersReady
+	b.nsFilter = cloneNamespaces(a.nsFilter)
+	b.nsOpen = a.nsOpen
+	b.nsQuery = a.nsQuery
+	b.nav = slices.Clone(a.nav)
+	b.logNamespace = a.logNamespace
+	b.logContainer = a.logContainer
+	b.logSelector = a.logSelector
+	b.logPrevious = a.logPrevious
+	b.logTimestamps = a.logTimestamps
+	b.logSince = a.logSince
+	b.detailKey = a.detailKey
+	b.detailConfig = a.detailConfig
+	b.detailSecret = a.detailSecret
+	b.detailObject = a.detailObject
+	b.detailErr = a.detailErr
+	b.detailLoading = a.detailLoading
+	b.helmVersion = a.helmVersion
+	b.helmHistory = a.helmHistory
+	b.helmDetail = a.helmDetail
+	b.helmDetailKey = a.helmDetailKey
+	b.helmDetailErr = a.helmDetailErr
+	b.helmDetailLoading = a.helmDetailLoading
+	b.helmChartQuery = a.helmChartQuery
+	b.helmCharts = a.helmCharts
+	b.helmChartsErr = a.helmChartsErr
+	b.helmChartsLoading = a.helmChartsLoading
 	b.loaded = a.listID != "" && !a.listLoading
 }
 
@@ -269,9 +354,17 @@ func loadFrom(a *App, b *tabBody) {
 	a.logGen = b.logGen
 	a.logLoading = b.logLoading
 	a.logCancel = b.logCancel
+	a.logList = b.logList
+	a.logErr = b.logErr
+	a.logNotice = b.logNotice
+	a.logNoticeAt = b.logNoticeAt
 	a.execTerm = b.execTerm
 	a.execConn = b.execConn
 	a.execErr = b.execErr
+	a.execNamespace = b.execNamespace
+	a.execPod = b.execPod
+	a.execContainer = b.execContainer
+	a.execGen = b.execGen
 	a.yaml = b.yaml
 	a.podEnvPod = b.podEnvPod
 	a.podEnvContainer = b.podEnvContainer
@@ -291,11 +384,11 @@ func loadFrom(a *App, b *tabBody) {
 	a.helmRelease = b.helmRelease
 	a.helmChart = b.helmChart
 	a.helmNamespace = b.helmNamespace
-	a.nsFilter = b.nsFilter
 	a.helmValues = b.helmValues
 	a.helmDiff = b.helmDiff
 	a.helmBusy = b.helmBusy
 	a.helmDry = b.helmDry
+	a.helmUpgrade = b.helmUpgrade
 	a.helmErr = b.helmErr
 	a.syncRev = b.syncRev
 	a.cascadeMode = b.cascadeMode
@@ -312,7 +405,6 @@ func loadFrom(a *App, b *tabBody) {
 	a.listSort = b.listSort
 	a.listColumns = cloneLayout(b.listColumns)
 	a.listKey = b.listKey
-	a.listReveal = b.listReveal
 	a.listState = ui.ListState{}
 	a.argoApps = b.argoApps
 	a.argoSets = b.argoSets
@@ -328,6 +420,34 @@ func loadFrom(a *App, b *tabBody) {
 	a.argoProjectsReady = b.argoProjectsReady
 	a.argoReposReady = b.argoReposReady
 	a.argoClustersReady = b.argoClustersReady
+	a.nsFilter = cloneNamespaces(b.nsFilter)
+	a.nsOpen = b.nsOpen
+	a.nsQuery = b.nsQuery
+	a.nav = slices.Clone(b.nav)
+	a.logNamespace = b.logNamespace
+	a.logContainer = b.logContainer
+	a.logSelector = b.logSelector
+	a.logPrevious = b.logPrevious
+	a.logTimestamps = b.logTimestamps
+	a.logSince = b.logSince
+	// Revealed secret values never follow a tab switch.
+	a.secretValues = nil
+	a.detailKey = b.detailKey
+	a.detailConfig = b.detailConfig
+	a.detailSecret = b.detailSecret
+	a.detailObject = b.detailObject
+	a.detailErr = b.detailErr
+	a.detailLoading = b.detailLoading
+	a.helmVersion = b.helmVersion
+	a.helmHistory = b.helmHistory
+	a.helmDetail = b.helmDetail
+	a.helmDetailKey = b.helmDetailKey
+	a.helmDetailErr = b.helmDetailErr
+	a.helmDetailLoading = b.helmDetailLoading
+	a.helmChartQuery = b.helmChartQuery
+	a.helmCharts = b.helmCharts
+	a.helmChartsErr = b.helmChartsErr
+	a.helmChartsLoading = b.helmChartsLoading
 }
 
 func (a *App) projectListLocked(b *tabBody) {

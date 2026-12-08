@@ -7,27 +7,42 @@ import (
 	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
-// Form is the install panel under the release list.
+// Form is the release panel under the release list. Upgrade turns Install
+// into Upgrade and keeps the release fixed.
 type Form struct {
 	Release   *string
 	Chart     *string
+	Version   *string // optional; hidden when nil
 	Namespace *string
 	Values    *editor.State
 	Diff      *editor.DiffState
 	Err       string
 	Dry       bool
 	Loading   bool
+	Upgrade   bool
 	OnDryRun  func()
 	OnCancel  func()
 	OnInstall func()
+	OnUpgrade func()
 }
 
-// Draw paints the install form. It does not call Helm.
+// Draw paints the release form. It does not call Helm.
 func Draw(c *ui.Context, t *ui.Theme, form Form) {
-	ui.Text(c, "Install").FontSize(16).Bold()
+	title := "Install chart"
+	if form.Upgrade {
+		title = "Upgrade release"
+	}
+	ui.Text(c, title).FontSize(16).Bold()
 	ui.Row(c).Gap(8).Children(func() {
 		ui.TextInput(c, form.Release).Placeholder("release").Label("Release").Width(140)
-		ui.TextInput(c, form.Chart).Placeholder("chart").Label("Chart").Width(180)
+		placeholder := "repo/chart or path"
+		if form.Upgrade {
+			placeholder = "blank = same chart"
+		}
+		ui.TextInput(c, form.Chart).Placeholder(placeholder).Label("Chart").Width(180)
+		if form.Version != nil {
+			ui.TextInput(c, form.Version).Placeholder("latest").Label("Version").Width(100)
+		}
 		ui.TextInput(c, form.Namespace).Placeholder("namespace").Label("Namespace").Width(120)
 	})
 	if form.Values != nil {
@@ -39,6 +54,12 @@ func Draw(c *ui.Context, t *ui.Theme, form Form) {
 		}
 		if ui.Button(c, "Cancel").Clicked() && form.OnCancel != nil {
 			form.OnCancel()
+		}
+		if form.Upgrade {
+			if ui.Button(c, "Upgrade").Clicked() && form.Dry && form.OnUpgrade != nil {
+				form.OnUpgrade()
+			}
+			return
 		}
 		if ui.Button(c, "Install").Clicked() && form.Dry && form.OnInstall != nil {
 			form.OnInstall()

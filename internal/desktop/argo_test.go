@@ -15,7 +15,7 @@ func TestMissingCRDNotice(t *testing.T) {
 	if emptyText("port-forwards") == "None" {
 		t.Fatal("port-forward empty text is the generic one")
 	}
-	if emptyText("services") != "None" {
+	if emptyText("services") != "" {
 		t.Fatalf("services empty = %q", emptyText("services"))
 	}
 }

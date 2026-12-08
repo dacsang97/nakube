@@ -17,23 +17,27 @@ const (
 	colAge
 )
 
-// Draw paints the event list. It does not load it.
-func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, state *ui.ListState, loading bool, headerControl func(*ui.Context, *ui.Theme)) kit.Selection {
-	empty := "None"
+// Draw paints the event list. It does not load it. tools, when non-nil,
+// draws extra toolbar controls, as the namespace selector.
+func Draw(c *ui.Context, t *ui.Theme, page Page, tools func(), query *string, state *ui.ListState, loading bool) kit.Selection {
+	empty := page.Empty
+	if empty == "" {
+		empty = "No events"
+	}
 	if page.Total > 0 && len(page.Rows) == 0 {
 		empty = "No matches"
 	}
 	return kit.DrawBoard(c, t, kit.Board{
-		Title:         "Events",
-		Count:         kit.Count(len(page.Rows), page.Total),
-		Empty:         empty,
-		Loading:       loading,
-		Query:         query,
-		Hint:          "Search events",
-		Columns:       columns(),
-		Rows:          len(page.Rows),
-		State:         state,
-		HeaderControl: headerControl,
+		Title:   "Events",
+		Count:   kit.Count(len(page.Rows), page.Total),
+		Empty:   empty,
+		Loading: loading,
+		Query:   query,
+		Tools:   tools,
+		Hint:    "Search events",
+		Columns: columns(),
+		Rows:    len(page.Rows),
+		State:   state,
 		Cell: func(c *ui.Context, row, col int) {
 			cell(c, t, page.Rows[row], col, kit.Chosen(state, row, col))
 		},
@@ -48,8 +52,8 @@ func columns() []kit.Column {
 		{ID: ColMessage, Title: "Message", MinWidth: 180, Sortable: true},
 		{ID: ColNamespace, Title: "Namespace", Width: 120, Sortable: true},
 		{ID: ColSource, Title: "Source", Width: 140, Sortable: true},
-		{ID: ColCount, Title: "Count", Width: 64, Align: ui.End, Sortable: true},
-		{ID: ColAge, Title: "Age", Width: 56, Align: ui.End, Sortable: true},
+		{ID: ColCount, Title: "Count", Width: 64, Sortable: true},
+		{ID: ColAge, Title: "Age", Width: 56, Sortable: true},
 	}
 }
 

@@ -1,6 +1,8 @@
 package cluster
 
 import (
+	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -71,5 +73,61 @@ func TestMetricStep(t *testing.T) {
 	}
 	if got := RateWindow(6 * time.Minute); got != "720s" {
 		t.Errorf("RateWindow = %s", got)
+	}
+}
+
+func TestNodeUsageQuery(t *testing.T) {
+	cpu := NodeUsageQuery(true, []string{"a.b", "c"})
+	for _, want := range []string{`rate(node_cpu_usage_seconds_total{node=~"^(a\\.b|c)$"}[300s])`, `timestamp(node_cpu_usage_seconds_total{node=~"^(a\\.b|c)$"})) < 120`} {
+		if !strings.Contains(cpu, want) {
+			t.Errorf("cpu query %q lacks %q", cpu, want)
+		}
+	}
+	mem := NodeUsageQuery(false, []string{"a"})
+	if !strings.HasPrefix(mem, `node_memory_working_set_bytes{node=~"^(a)$"} and `) || strings.Contains(mem, "sum") {
+		t.Errorf("memory query %q", mem)
+	}
+	if NodeUsageQuery(true, nil) != "" {
+		t.Error("no nodes must be no query")
+	}
+	for window, want := range map[string]time.Duration{"15m": 30 * time.Second, "1h": time.Minute, "24h": 4 * time.Minute} {
+		if got, ok := OverviewStep(window); !ok || got != want {
+			t.Errorf("%s step %v", window, got)
+		}
+	}
+	if _, ok := OverviewStep("5m"); ok {
+		t.Error("short windows stay local")
+	}
+}
+
+func TestQueryRangeSeriesKeepsLabels(t *testing.T) {
+	start := time.Unix(1000, 0)
+	client := proxyClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[
+			{"metric":{"node":"a"},"values":[[1000,"1"],[1060,"2"]]},
+			{"metric":{"node":"b"},"values":[[1060,"3"]]}]}}`))
+	})
+	got, err := QueryRangeSeries(context.Background(), client, PromSource{"m", "p", "9090"}, "up", start, start.Add(time.Minute), time.Minute)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got[0].Labels["node"] != "a" || !got[0].Points[1].OK || got[1].Labels["node"] != "b" || got[1].Points[0].OK {
+		t.Fatalf("series %+v", got)
+	}
+}
+
+func TestNodeExporterQueryJoinsToNodes(t *testing.T) {
+	cpu := NodeExporterQuery(true, []string{"a"})
+	mem := NodeExporterQuery(false, []string{"a"})
+	for _, q := range []string{cpu, mem} {
+		if !strings.Contains(q, `group_left(node) kube_pod_info{node=~"^(a)$"}`) {
+			t.Errorf("not joined to its node: %q", q)
+		}
+	}
+	if !strings.Contains(cpu, `mode!~"idle|iowait|steal"`) || !strings.Contains(mem, "MemTotal_bytes - node_memory_MemAvailable_bytes") {
+		t.Errorf("%q %q", cpu, mem)
+	}
+	if NodeExporterQuery(false, nil) != "" {
+		t.Error("no nodes must be no query")
 	}
 }

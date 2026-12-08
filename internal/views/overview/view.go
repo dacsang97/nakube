@@ -1,12 +1,18 @@
 package overview
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	kit "github.com/dacsang97/nakube/internal/ui"
+	nodeview "github.com/dacsang97/nakube/internal/views/nodes"
 )
+
+// sideBySide is the content width from which the usage chart and the
+// capacity panel share a row. Below it they stack.
+const sideBySide = 900
 
 // Wait says which readings have not arrived. A nil pointer is a settled screen.
 // Facts is every cluster fact still out. Nodes, Pods, and Events wait on their
@@ -20,9 +26,23 @@ type Wait struct {
 	Metrics bool
 }
 
+// Request is the chart the screen is about to draw, for a history source
+// better than the readings kept here.
+type Request struct {
+	Role, Metric, Window string
+	Start, End           time.Time
+	Nodes                []NodeRef
+}
+
+// HistoryFunc supplies a timeline for a request. It is called on every
+// frame the chart is drawn, so it must answer from a cache and fetch on its
+// own. A timeline with points replaces the local one; without, only its
+// Note and Loading are shown over the local points.
+type HistoryFunc func(Request) Timeline
+
 // Draw is the cluster overview. Role, metric, and window persist through
 // the pointers. A nil pointer keeps the choice for this frame only.
-func Draw(c *ui.Context, t *ui.Theme, snap Snapshot, samples []Sample, contextName string, role, metric, window *string, now time.Time, onOpen func(string), wait *Wait) {
+func Draw(c *ui.Context, t *ui.Theme, snap Snapshot, samples []Sample, contextName string, role, metric, window *string, now time.Time, onOpen func(string), wait *Wait, history HistoryFunc) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -40,7 +60,6 @@ func Draw(c *ui.Context, t *ui.Theme, snap Snapshot, samples []Sample, contextNa
 	if role != nil {
 		*role = shown.Role
 	}
-	colors := kit.Colors()
 	facts, metrics := false, false
 	nodes, pods, events := false, false, false
 	if wait != nil {
@@ -50,33 +69,39 @@ func Draw(c *ui.Context, t *ui.Theme, snap Snapshot, samples []Sample, contextNa
 			nodes, pods, events = true, true, true
 		}
 	}
+	if history != nil && !nodes && !metrics {
+		got := history(Request{Role: shown.Role, Metric: shown.Metric, Window: shown.Window.Label, Start: shown.Start, End: shown.End, Nodes: shown.Nodes})
+		if len(got.Points) > 0 && got.Source != "" {
+			got.Start, got.End = shown.Start, shown.End
+			shown.Timeline = got
+		} else {
+			shown.Timeline.Note, shown.Timeline.Loading = got.Note, got.Loading
+		}
+	}
 	ui.Scroll(c).Grow(1).FillHeight().Scrollbars(false).Children(func() {
-		ui.Column(c).Gap(14).Children(func() {
-			header(c, t, snap, contextName, shown, role, metric, window, nodes, pods)
+		body := ui.Column(c).Gap(14).MinWidth(0)
+		// The row-or-column choice follows the width this column had in the
+		// last frame, as the list headers do; one more frame settles a change.
+		room := body.Bounds().W
+		if seen := ui.Local(body, "room", func() float32 { return 0 }); *seen != room {
+			*seen = room
+			c.After(0)
+		}
+		body.Label("Overview content").Children(func() {
+			header(c, t, snap, contextName, shown, role, nodes, pods)
 			if nodes && pods && events {
-				loadingBody(c, t, shown, onOpen)
+				loadingBody(c, t, shown, room, onOpen)
 				return
 			}
-			ui.Row(c).Gap(12).AlignItems(ui.Stretch).Children(func() {
+			panels(c, room, func() {
+				trendPanel(c, t, shown, metric, window, metrics)
+			}, func() {
 				if nodes || pods {
-					cardSkeleton(c, t, "CPU", colors.CPU, true)
-					cardSkeleton(c, t, "Memory", colors.Memory, true)
-				} else {
-					metricCard(c, t, "CPU", colors.CPU, shown.CPU, shown.CPUHist, true, metrics)
-					metricCard(c, t, "Memory", colors.Memory, shown.Memory, shown.MemHist, false, metrics)
+					capacitySkeleton(c, t)
+					return
 				}
-				if pods {
-					cardSkeleton(c, t, "Pods", colors.Pods, false)
-				} else {
-					podCard(c, t, colors.Pods, shown)
-				}
+				capacityPanel(c, t, shown, metrics)
 			})
-			historyCard(c, t, shown, colors, metrics)
-			if nodes || pods {
-				donutSkeletonRow(c, t, colors, pods)
-			} else {
-				donutRow(c, t, shown, colors, metrics)
-			}
 			if events {
 				messageSkeleton(c, t, onOpen)
 			} else {
@@ -101,7 +126,23 @@ func Draw(c *ui.Context, t *ui.Theme, snap Snapshot, samples []Sample, contextNa
 	})
 }
 
-func header(c *ui.Context, t *ui.Theme, snap Snapshot, contextName string, shown Presented, role, metric, window *string, nodes, pods bool) {
+// panels lays the chart and capacity out in a row from sideBySide wide, one
+// above the other below it. An unmeasured width is the wide layout.
+func panels(c *ui.Context, room float32, trend, capacity func()) {
+	if room == 0 || room >= sideBySide {
+		ui.Row(c).Gap(12).AlignItems(ui.Stretch).MinWidth(0).Label("Overview panels").Children(func() {
+			ui.Column(c).Grow(1.6).Basis(0).MinWidth(0).Label("Usage panel").Children(trend)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(340).Label("Capacity panel").Children(capacity)
+		})
+		return
+	}
+	ui.Column(c).Gap(12).MinWidth(0).Label("Overview panels").Children(func() {
+		ui.Column(c).MinWidth(0).Label("Usage panel").Children(trend)
+		ui.Column(c).MinWidth(0).Label("Capacity panel").Children(capacity)
+	})
+}
+
+func header(c *ui.Context, t *ui.Theme, snap Snapshot, contextName string, shown Presented, role *string, nodes, pods bool) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
 		ui.Column(c).Grow(1).MinWidth(160).Gap(2).Children(func() {
 			ui.Text(c, "Overview").FontSize(22).Bold()
@@ -111,7 +152,7 @@ func header(c *ui.Context, t *ui.Theme, snap Snapshot, contextName string, shown
 				countLine(c, t, snap, contextName, nodes, pods)
 			}
 		})
-		filters(c, shown, role, metric, window)
+		roleControl(c, shown, role)
 	})
 }
 
@@ -138,40 +179,37 @@ func countLine(c *ui.Context, t *ui.Theme, snap Snapshot, contextName string, no
 			ui.Text(c, "·").TextColor(t.TextMuted)
 			ui.Text(c, snap.NotReady[0]+" not ready").TextColor(t.TextMuted)
 		}
-	})
-}
-
-func donutSkeletonRow(c *ui.Context, t *ui.Theme, colors kit.Series, pods bool) {
-	kit.Panel(c, t).Children(func() {
-		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
-			donutSkeleton(c, t, "CPU", colors.CPU)
-			split(c, t)
-			donutSkeleton(c, t, "Memory", colors.Memory)
-			split(c, t)
-			donutSkeleton(c, t, "Pods", colors.Pods)
-		})
-	})
-	_ = pods
-}
-
-func filters(c *ui.Context, shown Presented, role, metric, window *string) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Shrink(0).Children(func() {
-		roleLabels := roleChoices(shown)
-		roleIndex := indexOf(roleLabels, roleLabel(shown.Role))
-		ui.Segmented(c, &roleIndex, roleLabels...).Label("Nodes")
-		if role != nil && roleIndex >= 0 && roleIndex < len(roleLabels) {
-			if roleLabels[roleIndex] == "Master" {
-				*role = Master
-			} else {
-				*role = Worker
-			}
+		if !nodes && len(snap.Cordoned) > 0 {
+			badge := nodeview.CordonedBadge
+			badge.Text = itoa(len(snap.Cordoned)) + " cordoned"
+			badge.Tip = strings.Join(snap.Cordoned, ", ") + ": new pods won't be scheduled there"
+			kit.Chips(c, t, []kit.Chip{badge}, false)
 		}
-		metricLabels := []string{"CPU", "Memory"}
+	})
+}
+
+// roleControl picks the node role the chart and the capacity describe.
+func roleControl(c *ui.Context, shown Presented, role *string) {
+	labels := roleChoices(shown)
+	index := indexOf(labels, roleLabel(shown.Role))
+	ui.Segmented(c, &index, labels...).Label("Nodes")
+	if role != nil && index >= 0 && index < len(labels) {
+		if labels[index] == "Master" {
+			*role = Master
+		} else {
+			*role = Worker
+		}
+	}
+}
+
+// chartControls are the usage chart's metric and time range.
+func chartControls(c *ui.Context, shown Presented, metric, window *string) {
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Shrink(0).Children(func() {
 		metricIndex := 0
 		if shown.Metric == Memory {
 			metricIndex = 1
 		}
-		ui.Segmented(c, &metricIndex, metricLabels...).Label("Metric")
+		ui.Segmented(c, &metricIndex, "CPU", "Memory").Label("Metric")
 		if metric != nil {
 			if metricIndex == 1 {
 				*metric = Memory
@@ -218,215 +256,6 @@ func indexOf(labels []string, want string) int {
 	return 0
 }
 
-func metricCard(c *ui.Context, t *ui.Theme, title string, color ui.Color, series Series, hist []float64, cpu, metrics bool) {
-	kit.Panel(c, t).Grow(1).Children(func() {
-		kit.Title(c, t, nil, title, color)
-		if metrics && !series.UsageOK {
-			ui.Text(c, "Now").TextColor(t.TextMuted).FontSize(12)
-			kit.Status(c, "Loading metrics").Children(func() {
-				kit.Bar(c, t, 72, 28)
-			})
-		} else {
-			caption, hero := heroText(series, cpu)
-			ui.Text(c, caption).TextColor(t.TextMuted).FontSize(12)
-			size := float32(32)
-			if hero == "metrics unavailable" {
-				size = 16
-			}
-			ui.Text(c, hero).FontSize(size).Bold().NoWrap()
-		}
-		ui.Row(c).Gap(12).Children(func() {
-			stat(c, t, "Requests", amount(series.Requests, cpu))
-			stat(c, t, "Limits", amount(series.Limits, cpu))
-			stat(c, t, "Allocatable", amount(series.Allocatable, cpu))
-		})
-		if metrics && !series.UsageOK {
-			kit.Block(c, t, 58, 12)
-		} else {
-			kit.Dots(c, t, hist, histMax(hist), color)
-		}
-	})
-}
-
-func podCard(c *ui.Context, t *ui.Theme, color ui.Color, shown Presented) {
-	kit.Panel(c, t).Grow(1).Children(func() {
-		kit.Title(c, t, nil, "Pods", color)
-		ui.Text(c, "Scheduled on these nodes").TextColor(t.TextMuted).FontSize(12)
-		ui.Text(c, itoa(shown.Running)).FontSize(32).Bold()
-		ui.Row(c).Gap(12).Children(func() {
-			stat(c, t, "Pending", itoa(shown.Pending))
-			stat(c, t, "Failed", itoa(shown.Failed))
-			stat(c, t, "Capacity", itoa(int(shown.Pods.Capacity)))
-		})
-	})
-}
-
-func historyCard(c *ui.Context, t *ui.Theme, shown Presented, colors kit.Series, metrics bool) {
-	title := "CPU"
-	color := colors.CPU
-	format := FormatMilli
-	if shown.Metric == Memory {
-		title = "Memory"
-		color = colors.Memory
-		format = FormatBytes
-	}
-	kit.Panel(c, t).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			kit.Title(c, t, nil, title, color)
-			ui.Text(c, "Usage  ·  "+shown.Window.Label+"  ·  "+roleLabel(shown.Role)+" nodes").TextColor(t.TextMuted).Grow(1)
-		})
-		if !anyPoint(shown.History) {
-			if metrics {
-				kit.Status(c, "Loading metrics").Children(func() {
-					kit.Block(c, t, 148, 12)
-				})
-				return
-			}
-			if shown.MetricsOK {
-				ui.Text(c, "No samples in this range").TextColor(t.TextMuted)
-			} else {
-				ui.Text(c, "metrics unavailable").TextColor(t.TextMuted)
-			}
-			return
-		}
-		hi := 1.0
-		for _, p := range shown.History {
-			if p.OK && p.Value > hi {
-				hi = p.Value
-			}
-		}
-		hi *= 1.15
-		bars := make([]kit.Sample, len(shown.History))
-		for i, p := range shown.History {
-			bars[i] = kit.Sample{At: p.At, Value: p.Value, OK: p.OK}
-		}
-		kit.Bars(c, t, shown.Start, shown.End, bars, hi, color, format)
-		kit.Legend(c, t, []kit.Swatch{{Color: color, Name: "Usage", Value: format(lastValue(shown.History))}})
-	})
-}
-
-func donutRow(c *ui.Context, t *ui.Theme, shown Presented, colors kit.Series, metrics bool) {
-	kit.Panel(c, t).Children(func() {
-		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
-			donutCol(c, t, "CPU", colors.CPU, Percent(shown.CPU.Usage, shown.CPU.Allocatable, shown.CPU.UsageOK), "usage", rings(shown.CPU, colors), legend(shown.CPU, true, colors), shown.CPU.OverLimit, metrics && !shown.CPU.UsageOK)
-			split(c, t)
-			donutCol(c, t, "Memory", colors.Memory, Percent(shown.Memory.Usage, shown.Memory.Allocatable, shown.Memory.UsageOK), "usage", rings(shown.Memory, colors), legend(shown.Memory, false, colors), shown.Memory.OverLimit, metrics && !shown.Memory.UsageOK)
-			split(c, t)
-			donutCol(c, t, "Pods", colors.Pods, itoa(int(shown.Pods.Usage)), "pods", []kit.Ring{{
-				Value: shown.Pods.Usage, Total: shown.Pods.Allocatable, Color: colors.Requests, Known: shown.Pods.Allocatable > 0 || shown.Pods.UsageOK,
-			}}, []kit.Swatch{
-				{Color: colors.Requests, Name: "Usage", Value: itoa(int(shown.Pods.Usage))},
-				{Color: colors.Allocatable, Name: "Allocatable", Value: itoa(int(shown.Pods.Allocatable))},
-				{Color: colors.Capacity, Name: "Capacity", Value: itoa(int(shown.Pods.Capacity))},
-			}, false, false)
-		})
-	})
-}
-
-func donutCol(c *ui.Context, t *ui.Theme, title string, accent ui.Color, center, caption string, rings []kit.Ring, items []kit.Swatch, warn, hold bool) {
-	ui.Column(c).Grow(1).MinWidth(0).Gap(12).Padding(0, 8).Children(func() {
-		kit.Title(c, t, nil, title, accent)
-		ui.Row(c).Justify(ui.Center).Children(func() {
-			centerText, captionText := center, caption
-			if hold {
-				centerText, captionText = "", ""
-			}
-			ui.Box(c).Size(96, 96).Shrink(0).Children(func() {
-				kit.Donut(c, t, 96, centerText, captionText, rings)
-				if hold {
-					ui.Column(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						kit.Status(c, "Loading metrics").Children(func() {
-							kit.Bar(c, t, 36, 14)
-						})
-					})
-				}
-			})
-		})
-		kit.Legend(c, t, items)
-		if warn {
-			ui.Text(c, "Limits exceed allocatable").TextColor(t.Danger).FontSize(12).SingleLine()
-		}
-	})
-}
-
-func split(c *ui.Context, t *ui.Theme) {
-	ui.Box(c).Width(1).Shrink(0).Margin(4, 16).Background(t.Border)
-}
-
-func rings(series Series, colors kit.Series) []kit.Ring {
-	return []kit.Ring{
-		{Value: series.Usage, Total: series.Allocatable, Color: colors.Usage, Known: series.UsageOK},
-		{Value: series.Requests, Total: series.Allocatable, Color: colors.Requests, Known: true},
-		{Value: series.Limits, Total: series.Allocatable, Color: colors.Limits, Known: true},
-	}
-}
-
-func legend(series Series, cpu bool, colors kit.Series) []kit.Swatch {
-	usage := "—"
-	if series.UsageOK {
-		usage = amount(series.Usage, cpu)
-	}
-	return []kit.Swatch{
-		{Color: colors.Usage, Name: "Usage", Value: usage},
-		{Color: colors.Requests, Name: "Requests", Value: amount(series.Requests, cpu)},
-		{Color: colors.Limits, Name: "Limits", Value: amount(series.Limits, cpu)},
-		{Color: colors.Allocatable, Name: "Allocatable", Value: amount(series.Allocatable, cpu)},
-		{Color: colors.Capacity, Name: "Capacity", Value: amount(series.Capacity, cpu)},
-	}
-}
-
-func heroText(series Series, cpu bool) (caption, hero string) {
-	if !series.UsageOK {
-		return "Now", "metrics unavailable"
-	}
-	return amount(series.Usage, cpu) + " of " + amount(series.Allocatable, cpu), Percent(series.Usage, series.Allocatable, true)
-}
-
-func amount(v float64, cpu bool) string {
-	if cpu {
-		return FormatMilli(v)
-	}
-	return FormatBytes(v)
-}
-
-func stat(c *ui.Context, t *ui.Theme, name, value string) {
-	ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-		ui.Text(c, name).FontSize(11).TextColor(t.TextMuted).NoWrap()
-		ui.Text(c, value).Bold().NoWrap()
-	})
-}
-
-func histMax(values []float64) float64 {
-	var max float64
-	for _, v := range values {
-		if v > max {
-			max = v
-		}
-	}
-	if max <= 0 {
-		return 1
-	}
-	return max
-}
-
-func anyPoint(points []Point) bool {
-	for _, p := range points {
-		if p.OK {
-			return true
-		}
-	}
-	return false
-}
-
-func lastValue(points []Point) float64 {
-	for i := len(points) - 1; i >= 0; i-- {
-		if points[i].OK {
-			return points[i].Value
-		}
-	}
-	return 0
-}
-
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
@@ -449,63 +278,24 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-func loadingBody(c *ui.Context, t *ui.Theme, shown Presented, onOpen func(string)) {
-	colors := kit.Colors()
+func loadingBody(c *ui.Context, t *ui.Theme, shown Presented, room float32, onOpen func(string)) {
 	kit.Status(c, "Loading").Children(func() {
-		ui.Row(c).Gap(12).AlignItems(ui.Stretch).Children(func() {
-			cardSkeleton(c, t, "CPU", colors.CPU, true)
-			cardSkeleton(c, t, "Memory", colors.Memory, true)
-			cardSkeleton(c, t, "Pods", colors.Pods, false)
-		})
-		kit.Panel(c, t).Children(func() {
-			title, color := "CPU", colors.CPU
-			if shown.Metric == Memory {
-				title, color = "Memory", colors.Memory
-			}
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				kit.Title(c, t, nil, title, color)
-				kit.Bar(c, t, 180, 12)
-			})
-			kit.Block(c, t, 148, 12)
-		})
-		kit.Panel(c, t).Children(func() {
-			ui.Row(c).AlignItems(ui.Stretch).Children(func() {
-				donutSkeleton(c, t, "CPU", colors.CPU)
-				split(c, t)
-				donutSkeleton(c, t, "Memory", colors.Memory)
-				split(c, t)
-				donutSkeleton(c, t, "Pods", colors.Pods)
-			})
+		panels(c, room, func() {
+			trendSkeleton(c, t, shown)
+		}, func() {
+			capacitySkeleton(c, t)
 		})
 		messageSkeleton(c, t, onOpen)
 	})
 }
 
-func cardSkeleton(c *ui.Context, t *ui.Theme, title string, color ui.Color, chart bool) {
-	kit.Panel(c, t).Grow(1).MinWidth(0).Children(func() {
-		kit.Title(c, t, nil, title, color)
-		kit.Bar(c, t, 120, 12)
-		kit.Bar(c, t, 64, 28)
-		ui.Row(c).Gap(12).Children(func() {
-			kit.Bar(c, t, 48, 12)
-			kit.Bar(c, t, 48, 12)
-			kit.Bar(c, t, 48, 12)
+func trendSkeleton(c *ui.Context, t *ui.Theme, shown Presented) {
+	kit.Panel(c, t).Grow(1).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, "Usage over time").FontSize(16).Bold()
+			kit.Bar(c, t, 120, 12)
 		})
-		if chart {
-			kit.Block(c, t, 58, 12)
-		}
-	})
-}
-
-func donutSkeleton(c *ui.Context, t *ui.Theme, title string, color ui.Color) {
-	ui.Column(c).Grow(1).MinWidth(0).Gap(12).Padding(0, 8).Children(func() {
-		kit.Title(c, t, nil, title, color)
-		ui.Row(c).Justify(ui.Center).Children(func() {
-			kit.Circle(c, t, 96)
-		})
-		kit.Bar(c, t, 0, 12)
-		kit.Bar(c, t, 0, 12)
-		kit.Bar(c, t, 0, 12)
+		kit.Block(c, t, 180, 12)
 	})
 }
 

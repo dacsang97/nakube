@@ -28,7 +28,7 @@ func Messages(c *ui.Context, t *ui.Theme, count int, rows []Message, onOpen func
 		ui.Column(c).Gap(2).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(8, 8).Radius(4).Shrink(0).Background(t.Danger)
-				ui.Text(c, reason).Bold().Width(120)
+				ui.Text(c, reason).Bold().Width(176)
 				ui.Text(c, object).Grow(1).MinWidth(0)
 				if age != "" {
 					ui.Text(c, age).TextColor(t.TextMuted).Shrink(0)

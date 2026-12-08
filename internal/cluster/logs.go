@@ -3,6 +3,8 @@ package cluster
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -17,6 +19,41 @@ const (
 	logFlushMaxLines  = 256
 )
 
+// DefaultContainerAnnotation names the container kubectl logs and exec use
+// when a request names none.
+const DefaultContainerAnnotation = "kubectl.kubernetes.io/default-container"
+
+// DefaultContainer is the container a logs view or shell opens on when none
+// is chosen, as kubectl and Lens pick it: the one DefaultContainerAnnotation
+// names when the pod has it, else the first. "" when the pod has none.
+func DefaultContainer(pod *corev1.Pod) string {
+	if name := pod.Annotations[DefaultContainerAnnotation]; name != "" {
+		for _, c := range pod.Spec.Containers {
+			if c.Name == name {
+				return name
+			}
+		}
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return ""
+	}
+	return pod.Spec.Containers[0].Name
+}
+
+// PodDefaultContainer reads the pod and returns its DefaultContainer, for a
+// pod the caller has not seen yet. Logs and shells use it. It does not write.
+func (s *Session) PodDefaultContainer(ctx context.Context, namespace, pod string) (string, error) {
+	cs, err := s.clientset()
+	if err != nil {
+		return "", err
+	}
+	p, err := cs.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	return DefaultContainer(p), nil
+}
+
 // LogLine is one owned line from a fan-out stream.
 type LogLine struct {
 	Pod       string
@@ -26,15 +63,30 @@ type LogLine struct {
 
 // StreamLogs follows one container. Each batch passed to onBatch is a copy.
 func (s *Session) StreamLogs(ctx context.Context, namespace, pod, container string, follow bool, tail int64, onBatch func([]string)) error {
+	return s.StreamLogsWith(ctx, namespace, pod, LogOptions{Container: container, Follow: follow, TailLines: tail}, onBatch)
+}
+
+// LogOptions selects a log stream. Zero TailLines and SinceSeconds mean
+// "not set". Previous reads the last terminated instance of the container.
+type LogOptions struct {
+	Container    string
+	Follow       bool
+	Previous     bool
+	Timestamps   bool
+	TailLines    int64
+	SinceSeconds int64
+}
+
+// StreamLogsWith streams one container's log with explicit options. Each
+// batch passed to onBatch is a copy the callee owns; onBatch(nil) marks a
+// stream that opened. A Previous request for a container that never
+// restarted returns the server's error. It does not write.
+func (s *Session) StreamLogsWith(ctx context.Context, namespace, pod string, opts LogOptions, onBatch func([]string)) error {
 	cs, err := s.clientset()
 	if err != nil {
 		return err
 	}
-	opts := &corev1.PodLogOptions{Container: container, Follow: follow}
-	if tail > 0 {
-		opts.TailLines = &tail
-	}
-	stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, opts).Stream(ctx)
+	stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, podLogOptions(opts)).Stream(ctx)
 	if err != nil {
 		return err
 	}
@@ -45,9 +97,32 @@ func (s *Session) StreamLogs(ctx context.Context, namespace, pod, container stri
 	return scanLogStream(ctx, stream, onBatch)
 }
 
-// FanoutLogs lists pods by selector and starts one stream per container.
-// Lines are tagged with pod and container. Each batch is copied before return.
-func (s *Session) FanoutLogs(ctx context.Context, namespace, selector string, follow bool, tail int64, onBatch func([]LogLine)) error {
+func podLogOptions(opts LogOptions) *corev1.PodLogOptions {
+	out := &corev1.PodLogOptions{
+		Container:  opts.Container,
+		Follow:     opts.Follow,
+		Previous:   opts.Previous,
+		Timestamps: opts.Timestamps,
+	}
+	if opts.TailLines > 0 {
+		tail := opts.TailLines
+		out.TailLines = &tail
+	}
+	if opts.SinceSeconds > 0 {
+		since := opts.SinceSeconds
+		out.SinceSeconds = &since
+	}
+	return out
+}
+
+// FanoutLogs lists pods by selector and starts one stream per container,
+// each with opts (Follow, Previous, Timestamps, TailLines, SinceSeconds;
+// opts.Container is ignored: every container streams, and the lines carry
+// theirs). Lines are tagged with pod and container. Each batch is copied
+// before return. It returns once every stream ends, with the streams'
+// errors joined; a selector matching no pod is an error too, so an empty
+// view says why. It does not write.
+func (s *Session) FanoutLogs(ctx context.Context, namespace, selector string, opts LogOptions, onBatch func([]LogLine)) error {
 	cs, err := s.clientset()
 	if err != nil {
 		return err
@@ -58,23 +133,34 @@ func (s *Session) FanoutLogs(ctx context.Context, namespace, selector string, fo
 	}
 	targets := fanoutTargets(list.Items)
 	if len(targets) == 0 {
-		return nil
+		return fmt.Errorf("no pods match %s in %s", selector, namespace)
 	}
-	var wg sync.WaitGroup
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
 	for _, target := range targets {
 		wg.Add(1)
 		go func(podName, container string) {
 			defer wg.Done()
-			_ = s.StreamLogs(ctx, namespace, podName, container, follow, tail, func(lines []string) {
+			one := opts
+			one.Container = container
+			err := s.StreamLogsWith(ctx, namespace, podName, one, func(lines []string) {
 				if onBatch == nil {
 					return
 				}
 				onBatch(tagLines(podName, container, lines))
 			})
+			if err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("%s/%s: %w", podName, container, err))
+				mu.Unlock()
+			}
 		}(target.pod, target.container)
 	}
 	wg.Wait()
-	return nil
+	return errors.Join(errs...)
 }
 
 type logTarget struct {

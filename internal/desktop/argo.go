@@ -41,7 +41,7 @@ func (a *App) drawArgo(c *ui.Context, t *ui.Theme, id string) {
 			page.OnAction(selection.Index, name)
 		}
 	}
-	a.offerDetailPanel(selection.Changed, selection.Valid, shellDetailPanel{
+	a.offerDetailPanel(selection.Changed || selection.Submitted, selection.Valid, shellDetailPanel{
 		title:    title,
 		label:    labelFor(id) + " details panel",
 		copyText: title,

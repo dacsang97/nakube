@@ -18,9 +18,15 @@ type Ring struct {
 // outside. Overlap is the point: usage, requests, and limits are not slices
 // of one pie.
 func Donut(c *ui.Context, t *ui.Theme, size float32, center, caption string, rings []Ring) {
+	DonutBands(c, t, size, 11, 4, center, caption, rings)
+}
+
+// DonutBands is Donut with its bands' thickness and the gap between them,
+// for a ring that must keep a roomy center under three of them.
+func DonutBands(c *ui.Context, t *ui.Theme, size, thickness, gap float32, center, caption string, rings []Ring) {
 	ui.Box(c).Size(size, size).Shrink(0).Children(func() {
 		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
-			paintRings(p, r, rings, Track(t))
+			paintRings(p, r, rings, Track(t), thickness, gap)
 		})
 		ui.Column(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).AlignItems(ui.Center).Justify(ui.Center).Gap(0).Children(func() {
 			ui.Text(c, center).FontSize(16).Bold().NoWrap()
@@ -31,14 +37,12 @@ func Donut(c *ui.Context, t *ui.Theme, size float32, center, caption string, rin
 	})
 }
 
-func paintRings(p *ui.Painter, r ui.Rect, rings []Ring, track ui.Color) {
+func paintRings(p *ui.Painter, r ui.Rect, rings []Ring, track ui.Color, thickness, gap float32) {
 	if len(rings) == 0 {
 		return
 	}
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	outer := min32(r.W, r.H)/2 - 1
-	thickness := float32(11)
-	gap := float32(4)
 	full := chart.Pie([]float64{1}, 0)
 	for i, ring := range rings {
 		radius := outer - float32(i)*(thickness+gap)

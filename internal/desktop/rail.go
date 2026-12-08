@@ -11,10 +11,13 @@ import (
 	"github.com/dacsang97/nakube/internal/cluster"
 )
 
-// catalogState is the persisted source list. Legacy files may still carry a
-// "pins" key; encoding/json ignores unknown fields, so they parse cleanly.
+// catalogState is catalog.json: the kubeconfig sources, and per context the
+// namespaces its filter selects (an absent or empty entry means all).
+// Legacy files may still carry a "pins" key; encoding/json ignores unknown
+// fields, so they parse cleanly.
 type catalogState struct {
-	Files []string `json:"files"`
+	Files      []string            `json:"files"`
+	Namespaces map[string][]string `json:"namespaces,omitempty"`
 }
 
 func (a *App) ensureCatalog() {
@@ -39,10 +42,13 @@ func (a *App) ensureCatalog() {
 	for _, path := range state.Files {
 		kinds[path] = catalogSourceKind(path)
 	}
+	// List loads read the namespace selection from goroutines, so the
+	// catalog fields change under a.mu.
 	a.mu.Lock()
 	a.catalogDefault = defaultPath
 	a.catalogFiles = state.Files
 	a.catalogKinds = kinds
+	a.catalogNamespaces = state.Namespaces
 	a.mu.Unlock()
 
 	for _, path := range state.Files {
@@ -120,7 +126,7 @@ func (a *App) addCatalogPaths(paths []string) error {
 	if len(added) == 0 {
 		return nil
 	}
-	if err := writeCatalog(a.session, catalogState{Files: next}); err != nil {
+	if err := writeCatalog(a.session, a.catalogWith(next)); err != nil {
 		_ = a.reloadCatalogSources(original)
 		return err
 	}
@@ -152,7 +158,7 @@ func (a *App) removeCatalogPath(path string) error {
 		return nil
 	}
 	a.mu.Unlock()
-	if err := writeCatalog(a.session, catalogState{Files: next}); err != nil {
+	if err := writeCatalog(a.session, a.catalogWith(next)); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -163,6 +169,27 @@ func (a *App) removeCatalogPath(path string) error {
 	err := a.reloadCatalogSources(next)
 	a.loadContexts()
 	return err
+}
+
+// catalogWith is catalog.json with files as its sources and the current
+// namespace selections.
+func (a *App) catalogWith(files []string) catalogState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	namespaces := make(map[string][]string, len(a.catalogNamespaces))
+	for name, selected := range a.catalogNamespaces {
+		namespaces[name] = append([]string(nil), selected...)
+	}
+	return catalogState{Files: files, Namespaces: namespaces}
+}
+
+// saveCatalog writes catalog.json as the app holds it, after a namespace
+// selection changes. The catalog is read at startup, so its sources are kept.
+func (a *App) saveCatalog() error {
+	a.mu.Lock()
+	files := append([]string(nil), a.catalogFiles...)
+	a.mu.Unlock()
+	return writeCatalog(a.session, a.catalogWith(files))
 }
 
 func containsPath(paths []string, want string) bool {

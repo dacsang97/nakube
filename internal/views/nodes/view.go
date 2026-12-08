@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	colStatus = iota
-	colName
+	colName = iota
+	colStatus
 	colRoles
 	colCPU
 	colMemory
@@ -20,7 +20,7 @@ const (
 
 // Draw paints the node list. It does not load it.
 func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, state *ui.ListState, loading bool) kit.Selection {
-	empty := "None"
+	empty := "No nodes"
 	if page.Total > 0 && len(page.Rows) == 0 {
 		empty = "No matches"
 	}
@@ -42,26 +42,29 @@ func Draw(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, sta
 	})
 }
 
+// columns lead with the node's identity and state, pinned so they show
+// however far the table scrolls sideways. The rest share the room down to
+// widths that fit a single node's row in an 860px pane.
 func columns() []kit.Column {
 	return []kit.Column{
-		{ID: ColStatus, Title: "Status", Width: 88, Sortable: true},
-		{ID: ColName, Title: "Name", MinWidth: 140, Sortable: true},
-		{ID: ColRoles, Title: "Roles", Width: 120, Sortable: true},
-		{ID: ColCPU, Title: "CPU", Width: 96, Sortable: true},
-		{ID: ColMemory, Title: "Memory", Width: 96, Sortable: true},
-		{ID: ColVersion, Title: "Version", Width: 88, Sortable: true},
-		{ID: ColConditions, Title: "Conditions", Width: 160, Sortable: true},
-		{ID: ColTaints, Title: "Taints", Width: 64, Align: ui.End, Sortable: true},
-		{ID: ColAge, Title: "Age", Width: 56, Align: ui.End, Sortable: true},
+		{ID: ColName, Title: "Name", Width: 136, Sortable: true, Pinned: true},
+		{ID: ColStatus, Title: "Status", Width: 152, Sortable: true, Pinned: true},
+		{ID: ColRoles, Title: "Roles", MinWidth: 64, Sortable: true},
+		{ID: ColCPU, Title: "CPU", MinWidth: 56, Sortable: true},
+		{ID: ColMemory, Title: "Memory", MinWidth: 56, Sortable: true},
+		{ID: ColVersion, Title: "Version", MinWidth: 56, Sortable: true},
+		{ID: ColConditions, Title: "Conditions", MinWidth: 184, Sortable: true},
+		{ID: ColTaints, Title: "Taints", Width: 60, Sortable: true},
+		{ID: ColAge, Title: "Age", Width: 52, Sortable: true},
 	}
 }
 
 func cell(c *ui.Context, t *ui.Theme, row Row, col int, on bool) {
 	switch col {
 	case colStatus:
-		kit.Line(c, t, row.Status, row.StatusTone, on)
+		kit.Chips(c, t, row.Badges, on)
 	case colName:
-		kit.Line(c, t, row.Name, kit.ToneNone, on)
+		nameCell(c, t, row, on)
 	case colRoles:
 		kit.Line(c, t, row.Roles, kit.ToneNone, on)
 	case colCPU:
@@ -77,4 +80,21 @@ func cell(c *ui.Context, t *ui.Theme, row Row, col int, on bool) {
 	case colAge:
 		kit.Line(c, t, row.Age, kit.ToneMuted, on)
 	}
+}
+
+// nameCell is the node's name, led by an amber ban icon when it is
+// cordoned, so the state shows with the Status column scrolled away.
+func nameCell(c *ui.Context, t *ui.Theme, row Row, on bool) {
+	if !row.Cordoned {
+		kit.Line(c, t, row.Name, kit.ToneNone, on)
+		return
+	}
+	ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
+		ink := kit.ToneWarn.Color(t)
+		if on {
+			ink = t.AccentText
+		}
+		ui.Icon(c, kit.Icon(CordonedBadge.Icon)).Size(12, 12).Shrink(0).TextColor(ink).Label("Cordoned marker").Tooltip(CordonedTip)
+		kit.Line(c, t, row.Name, kit.ToneNone, on)
+	})
 }

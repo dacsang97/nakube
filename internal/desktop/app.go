@@ -14,10 +14,12 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 	"github.com/dacsang97/nakube/internal/views/overview"
 )
 
@@ -36,6 +38,8 @@ type Confirm struct {
 	Cascade      string
 	Prune        bool
 	Targets      []syncTarget
+	// Drain carries the options a node drain dialog captured.
+	Drain cluster.DrainOptions
 }
 
 // syncTarget is one Application captured for a fleet sync or refresh.
@@ -85,16 +89,27 @@ type App struct {
 	overviewRange  string
 
 	confirm *Confirm
+	// closePrompt is the tab whose YAML editor asks Save / Discard /
+	// Cancel before it closes, "" when none does.
+	closePrompt string
 
-	mode            string
-	row             int
-	logLines        []LogLine
-	logFilter       string
-	logFollow       bool
-	logPod          string
-	logGen          int
-	logLoading      bool
-	logCancel       context.CancelFunc
+	mode       string
+	row        int
+	logLines   []LogLine
+	logFilter  string
+	logFollow  bool
+	logPod     string
+	logGen     int
+	logLoading bool
+	logCancel  context.CancelFunc
+	logList    *ui.ListState
+	// logErr is the front logs tab's stream failure, shown in that tab
+	// only (errText is for failures of the whole window). logNotice is a
+	// passing confirmation there ("Copied 12 lines"); logNoticeAt is when
+	// it first drew, zero until then.
+	logErr          string
+	logNotice       string
+	logNoticeAt     time.Time
 	execTerm        *terminal.Terminal
 	execConn        io.Closer
 	execErr         string
@@ -107,8 +122,6 @@ type App struct {
 	forwardSeq      uint64
 	secretReveal    bool
 
-	podLogsOpen    func(namespace, pod, container string)
-	podShellOpen   func(namespace, pod, container string)
 	portForwardRun func(context.Context, string, string, string, uint16, uint16) (*cluster.Forward, error)
 	openExternal   func(string) error
 	contextUse     func(context.Context, string) error
@@ -127,6 +140,14 @@ type App struct {
 	podEnvSwitching bool
 	podEnvMutate    podEnvMutator
 
+	// The front tab's shell: its pod, the container it is attached to (""
+	// while the default is read), and a generation that drops a stale
+	// connect after a reattach.
+	execNamespace string
+	execPod       string
+	execContainer string
+	execGen       int
+
 	scaleTo       string
 	forwardLocal  string
 	forwardRemote string
@@ -139,6 +160,7 @@ type App struct {
 	helmDiff      *editor.DiffState
 	helmBusy      bool
 	helmDry       bool
+	helmUpgrade   bool
 	helmErr       string
 
 	syncRev     string
@@ -160,35 +182,43 @@ type App struct {
 	argoReposReady    bool
 	argoClustersReady bool
 
-	listGen           int
-	nsFilter          string
-	nsPaletteOpen     bool
-	nsPaletteQuery    string
-	listID            string
-	listLoading       bool
-	listErr           string
-	listNotice        string
-	listCols          []string
-	listRows          []listRow
-	listQuery         string
-	listFilter        int
-	listSort          ui.SortOrder
-	listColumns       ui.TableLayout
-	listKey           string
-	listReveal        bool
-	listState         ui.ListState
-	detailPanel       *shellDetailPanel
-	detailPanelOpen   bool
-	detailCopiedKey   string
-	detailCopiedUntil time.Time
-	catalogLoaded     bool
-	catalogFiles      []string
-	catalogKinds      map[string]string
-	catalogDefault    string
-	catalogErr        string
-	catalogBusy       bool
-	catalogPasteOpen  bool
-	catalogPaste      string
+	listGen        int
+	nsPaletteOpen  bool
+	nsPaletteQuery string
+	// focusSearch and focusList ask the list's search field (Cmd+F) or
+	// its table (the drawer closing) for the keyboard focus (keys.go).
+	focusSearch, focusList bool
+	// drawerFocused is whether the drawer held the focus in the last build.
+	drawerFocused bool
+	// drawerBack is whether Alt+← asked the drawer to go back in this
+	// build (drawerBackKeys).
+	drawerBack         bool
+	listID             string
+	listLoading        bool
+	listErr            string
+	listNotice         string
+	listCols           []string
+	listRows           []listRow
+	listQuery          string
+	listFilter         int
+	listSort           ui.SortOrder
+	sortDrawn          ui.SortOrder
+	listColumns        ui.TableLayout
+	savedColumnLayouts map[string]ui.TableLayout
+	listKey            string
+	listState          ui.ListState
+	detailPanel        *shellDetailPanel
+	detailPanelOpen    bool
+	detailCopiedKey    string
+	detailCopiedUntil  time.Time
+	catalogLoaded      bool
+	catalogFiles       []string
+	catalogKinds       map[string]string
+	catalogDefault     string
+	catalogErr         string
+	catalogBusy        bool
+	catalogPasteOpen   bool
+	catalogPaste       string
 
 	mobileAddress string
 	mobileErr     string
@@ -196,17 +226,25 @@ type App struct {
 
 	sidebarWidth float32
 	sideDrag     float32
-	menuQuery    string
+	// detailWidth is the detail card's dragged width for this window; 0 is
+	// the default.
+	detailWidth float32
+	menuQuery   string
+
 	railExpanded bool
 	settingsPage string
 
-	watchCancel context.CancelFunc
-
-	metricsCache  map[metricsKey]*metricsEntry
-	metricsUI     metricsBlock
-	metricsShown  metricsShown
-	metricsFetch  metricsFetcher
-	promFound     map[string]promFound
+	metricsCache map[metricsKey]*metricsEntry
+	metricsUI    metricsBlock
+	metricsShown metricsShown
+	metricsFetch metricsFetcher
+	promFound    map[string]promFound
+	// metricsGen moves on every reset of what is known about a Prometheus.
+	// A lookup or fetch that began before the move lands nowhere.
+	metricsGen    int
+	ovHist        *overviewEntry
+	ovShown       bool
+	ovFetch       overviewFetcher
 	promOverrides map[string]string
 	promLoaded    bool
 	promDraft     string
@@ -215,10 +253,90 @@ type App struct {
 	promErrFor    string
 
 	podUsage      map[string]cluster.PodUsage
-	podUsageAt    time.Time
 	podUsageBusy  bool
 	podUsageGen   int
 	podUsageFetch podUsageFetcher
+
+	watchCancel   context.CancelFunc
+	metricsCancel context.CancelFunc
+
+	// Window-wide caches for the open context. A missing access key means
+	// "not checked yet": callers draw normally until an answer arrives.
+	crds       []cluster.CRDInfo
+	crdsErr    string
+	crdsReady  bool
+	listAccess map[schema.GroupVersionResource]bool
+	verbAccess map[cluster.AccessCheck]bool
+	accessErr  string
+	// services is each namespace's Services ("context/namespace"), for the
+	// drawer's Related section.
+	services map[string]*serviceSet
+	// podHistory is each pod's metrics readings ("namespace/name") over the
+	// last podHistoryKeep, for the drawer's Metrics; metricsRange is the
+	// range it shows, an index into metricsRangeSpans.
+	podHistory   map[string][]podSample
+	metricsRange int
+	// expanded is the open state of the drawer's disclosure rows (Labels,
+	// Environment, …), by object and row.
+	expanded map[string]*bool
+
+	// catalogNamespaces is the persisted namespace selection per context.
+	catalogNamespaces map[string][]string
+
+	// Helm repositories are Helm's local config, not per tab.
+	helmRepos    []cluster.HelmRepo
+	helmReposErr string
+	helmRepoName string
+	helmRepoURL  string
+
+	// liveWatches holds one WatchResource per tab id.
+	liveWatches map[string]*liveWatch
+
+	// Per-tab projection; tabBody holds the copy for tabs not in front.
+	nsFilter map[string]bool
+	nsOpen   bool
+	nsQuery  string
+	// nav is the tab's drawer history: empty closes the drawer, the last
+	// entry is the object it shows.
+	nav []cluster.Identity
+
+	logNamespace  string
+	logContainer  string
+	logSelector   string
+	logPrevious   bool
+	logTimestamps bool
+	logSince      int64
+
+	// secretValues maps "namespace/name/key" to a revealed value. It is
+	// transient: a tab switch drops it and it is never saved into a tabBody.
+	secretValues map[string]string
+
+	detailKey     string
+	detailConfig  *cluster.ConfigData
+	detailSecret  *cluster.SecretInfo
+	detailObject  *unstructured.Unstructured
+	detailErr     string
+	detailLoading bool
+
+	helmVersion       string
+	helmHistory       []cluster.HelmRevision
+	helmDetail        *cluster.HelmReleaseDetail
+	helmDetailKey     string
+	helmDetailErr     string
+	helmDetailLoading bool
+	helmChartQuery    string
+	helmCharts        []cluster.HelmChart
+	helmChartsErr     string
+	helmChartsLoading bool
+}
+
+// liveWatch is one tab's WatchResource. key names what it watches
+// ("group/version/resource@namespace") so a screen change can tell whether
+// to restart it; timer debounces refetches.
+type liveWatch struct {
+	key   string
+	stop  func()
+	timer *time.Timer
 }
 
 // New returns an app on session. The window opens before the shell import
@@ -308,6 +426,7 @@ func (a *App) Bootstrap(ctx context.Context) {
 	}
 	a.loadContexts()
 	a.startWatch(ctx)
+	a.onContextOpened()
 	a.refreshMetrics(ctx)
 	a.invalidate()
 }
@@ -340,12 +459,18 @@ func (a *App) startWatch(ctx context.Context) {
 		a.watchCancel()
 	}
 	a.watchCancel = cancel
+	// The old context's poller must not write a reading into the new one's
+	// state while it starts: the caller restarts it once the watch is up.
+	if a.metricsCancel != nil {
+		a.metricsCancel()
+	}
 	a.pods = map[string]*corev1.Pod{}
 	a.nodes = map[string]*corev1.Node{}
 	a.namespaces = map[string]*corev1.Namespace{}
 	a.events = map[string]*corev1.Event{}
 	a.workloadObjects = map[string]runtime.Object{}
 	a.samples = nil
+	a.podHistory = nil
 	a.usage = cluster.Usage{}
 	a.usageErr = nil
 	a.seen = map[string]bool{}
@@ -363,41 +488,87 @@ func (a *App) startWatch(ctx context.Context) {
 	go a.settleWatch(wctx)
 }
 
+// refreshMetrics replaces the metrics poller: the previous loop is cancelled
+// first, so a context switch never leaves two pollers running.
 func (a *App) refreshMetrics(ctx context.Context) {
-	go func() {
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		for {
-			call, cancel := context.WithTimeout(ctx, 12*time.Second)
-			usage, err := a.session.Usage(call)
-			cancel()
-			a.noteUsage(usage, err)
-			a.invalidate()
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
+	go a.pollMetrics(a.restartMetrics(ctx))
+}
+
+// restartMetrics cancels the running poller and returns the new loop's
+// context.
+func (a *App) restartMetrics(ctx context.Context) context.Context {
+	mctx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	if a.metricsCancel != nil {
+		a.metricsCancel()
+	}
+	a.metricsCancel = cancel
+	a.mu.Unlock()
+	return mctx
+}
+
+// pollMetrics samples every 15 seconds until ctx ends: node usage, and pod
+// usage through ensurePodUsageLocked, which the Pods list and the drawer's
+// Metrics read. A sample that returns after cancellation is dropped, so an
+// old context cannot overwrite a new one.
+func (a *App) pollMetrics(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		call, cancel := context.WithTimeout(ctx, 12*time.Second)
+		usage, err := a.session.Usage(call)
+		cancel()
+		if ctx.Err() != nil {
+			return
 		}
-	}()
+		if !a.noteUsageIn(ctx, usage, err) {
+			return
+		}
+		a.mu.Lock()
+		a.ensurePodUsageLocked(time.Now(), podNamespaces(a.pods))
+		a.mu.Unlock()
+		a.invalidate()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // noteUsage records a metrics-client result. A missing API does not append
 // a sample, so the chart cannot invent a zero.
 func (a *App) noteUsage(usage cluster.Usage, err error) {
+	a.noteUsageIn(context.Background(), usage, err)
+}
+
+// noteUsageIn records a result unless ctx, the poller that took it, was
+// cancelled: that check and the write share one lock, so a reading from a
+// context that has been left cannot land in the next one. A failed poll
+// marks a gap in the history it follows, once; before any history there is
+// nothing to mark. It reports whether the poller should go on.
+func (a *App) noteUsageIn(ctx context.Context, usage cluster.Usage, err error) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
 	a.usage = usage
 	a.usageErr = err
 	a.metricsSeen = true
+	now := time.Now()
 	if err != nil || !usage.Available {
-		return
+		if n := len(a.samples); n > 0 && len(a.samples[n-1].Nodes) > 0 {
+			a.samples = append(a.samples, overview.Sample{At: now})
+		}
+		return true
 	}
 	a.samples = append(a.samples, overview.Sample{
-		At:    time.Now(),
+		At:    now,
 		Nodes: append([]cluster.NodeUsage(nil), usage.Nodes...),
 	})
-	a.samples = overview.Trim(a.samples, time.Now())
+	a.samples = overview.Trim(a.samples, now)
+	return true
 }
 
 func (a *App) onWatch(ev cluster.WatchEvent) {
@@ -517,6 +688,7 @@ func (a *App) switchContext(name string) {
 		a.mu.Unlock()
 		a.loadContexts()
 		a.startWatch(context.Background())
+		a.onContextOpened()
 		a.refreshMetrics(context.Background())
 		a.loadList(a.Selected())
 		a.invalidate()
@@ -578,6 +750,19 @@ func (a *App) view(c *ui.Context) {
 	a.mu.Unlock()
 	a.detailPanel = nil
 	a.followRouter()
+	// Asked in the last build, for the board this one builds; one that
+	// builds none drops them, so a later list does not take the focus.
+	if a.focusSearch {
+		kit.FocusSearch(c)
+	}
+	if a.focusList {
+		kit.FocusTable(c)
+	}
+	a.focusSearch, a.focusList = false, false
+	// Alt+← is the drawer's Back; outside macOS the router has it go back
+	// in its own history too (drawerBackKeys).
+	backKeys := a.drawerBackKeys()
+	a.drawerBack = backKeys && c.Shortcut(ui.Alt, ui.KeyLeft)
 
 	t := c.Theme()
 	shell := ui.Row(c).Fill().AlignItems(ui.Stretch).Background(shellBackdrop(t)).Padding(shellGap).Gap(shellGap)
@@ -586,21 +771,35 @@ func (a *App) view(c *ui.Context) {
 			a.drawActivityBar(c, t, current, contexts, contextLabels)
 			a.drawSide(c, t, current)
 		})
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(editorCard(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(kit.CardFace(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
 			a.drawTabs(c, t)
-			ui.Column(c).Grow(1).MinWidth(0).FillWidth().Padding(12, 16).Gap(12).Children(func() {
+			// The page's read-only text selects and copies as in Lens; the
+			// controls on it keep their clicks (kit.Cell for table cells).
+			ui.Column(c).Grow(1).MinWidth(0).FillWidth().Padding(12, 16).Gap(12).Selectable().Children(func() {
 				if errText != "" {
 					ui.Text(c, errText).TextColor(t.Danger)
 				}
 				a.router.View(c, func(r *ui.Route) {
+					if backKeys && r.Page().Shortcut(ui.Alt, ui.KeyLeft) {
+						a.drawerBack = true
+					}
 					a.drawPage(c, t, r, current, confirm, snap, samples, wait)
 				})
 			})
 		})
-		a.drawDetailPanel(c, t)
+		if a.detailPanel != nil {
+			a.drawDetailPanel(c, t)
+		} else if screen := a.tabs.Screen(a.active); screen != "" && a.activeDetail() == nil && a.mode == "" {
+			a.drawResourceDrawer(c, t, screen)
+		}
 	})
-	a.tabKeys(shell)
-	a.railKeys(shell)
+	kit.DropFocusRequests(c)
+	// The window's shortcuts, wherever the focus is, none too: at launch,
+	// or once the element with it went away (keys.go).
+	a.tabKeys(c)
+	a.railKeys(c)
+	a.searchKeys(c)
+	a.releaseOverviewHistory()
 }
 
 func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, confirm *Confirm, shown overview.Snapshot, samples []overview.Sample, wait overview.Wait) {
@@ -623,7 +822,7 @@ func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, 
 		a.drawSettings(c, t)
 	case r.Match("/overview"), r.Match("/"):
 		r.Title("Overview")
-		overview.Draw(c, t, shown, samples, current, &a.overviewRole, &a.overviewMetric, &a.overviewRange, time.Now(), a.openPage, &wait)
+		overview.Draw(c, t, shown, samples, current, &a.overviewRole, &a.overviewMetric, &a.overviewRange, time.Now(), a.openPage, &wait, a.overviewHistory)
 	case r.Match("/{id}"):
 		id := r.Param("id")
 		r.Title(labelFor(id))
@@ -794,12 +993,26 @@ func confirmExtra(confirm *Confirm) string {
 		return fmt.Sprintf("%d applications", len(confirm.Targets))
 	case "hard-refresh":
 		return "Hard refresh drops the manifest cache"
+	case "rollback":
+		return fmt.Sprintf("Revision: %d", confirm.Revision)
 	default:
 		return ""
 	}
 }
 
+// labelFor is a screen's name, as its tab shows it: its sidebar item's
+// label, or for a screen whose item says less on its own, its own name.
 func labelFor(id string) string {
+	switch id {
+	case "settings":
+		return "Settings"
+	case "argo":
+		// The sidebar's Argo CD section names its one item "Dashboard".
+		return "Argo CD"
+	}
+	if label, ok := crScreenLabel(id); ok {
+		return label
+	}
 	for _, section := range Sections() {
 		for _, item := range section.Items {
 			if item.ID == id {

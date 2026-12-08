@@ -11,6 +11,8 @@ const (
 	ToneOK
 	ToneWarn
 	ToneBad
+	// ToneInfo is a state on its way, as a Deployment Progressing.
+	ToneInfo
 )
 
 // Color is the theme color for a tone. None is the primary text color.
@@ -25,6 +27,8 @@ func (tone Tone) Color(t *ui.Theme) ui.Color {
 		return t.Warning
 	case ToneBad:
 		return t.Danger
+	case ToneInfo:
+		return t.Accent
 	case ToneMuted:
 		return t.TextMuted
 	default:

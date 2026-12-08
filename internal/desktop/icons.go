@@ -1,119 +1,89 @@
 package desktop
 
 import (
-	"embed"
-	"path"
-	"strings"
-
 	"github.com/egoist/mygo/ui"
+	lucide "github.com/opengoui/icons/name"
+
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
-// Icons are Lucide 0.544.0, ISC. The notice is in icons/LICENSE.
-// The renderer paints them with the text color, so the stroke stays theme-aware.
-
-//go:embed icons/*.svg
-var iconFiles embed.FS
-
-var iconSet = map[string]*ui.SVG{}
-
-func init() {
-	entries, err := iconFiles.ReadDir("icons")
-	if err != nil {
-		panic(err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".svg") {
-			continue
-		}
-		body, err := iconFiles.ReadFile(path.Join("icons", name))
-		if err != nil {
-			panic(err)
-		}
-		iconSet[strings.TrimSuffix(name, ".svg")] = ui.MustParseSVG(body)
-	}
-}
-
-func IconNamed(name string) *ui.SVG {
-	return iconSet[name]
-}
-
+// IconFor is a sidebar screen's Lucide icon (kit.Icon), a box for a screen
+// without one.
 func IconFor(id string) *ui.SVG {
-	name, ok := iconByID[id]
-	if !ok {
-		return iconSet["box"]
+	if name, ok := iconByID[id]; ok {
+		return kit.Icon(name)
 	}
-	return iconSet[name]
+	return kit.Icon(lucide.Box)
 }
 
+// iconByID is each sidebar screen's Lucide icon.
 var iconByID = map[string]string{
-	"overview":      "layout-dashboard",
-	"nodes":         "server",
-	"namespaces":    "boxes",
-	"events":        "bell",
-	"leases":        "timer",
-	"port-forwards": "arrow-left-right",
+	"overview":      lucide.LayoutDashboard,
+	"nodes":         lucide.Server,
+	"namespaces":    lucide.Boxes,
+	"events":        lucide.Bell,
+	"leases":        lucide.Timer,
+	"port-forwards": lucide.ArrowLeftRight,
 
-	"workloads":    "layers",
-	"pods":         "box",
-	"deployments":  "rocket",
-	"replicasets":  "copy",
-	"daemonsets":   "cpu",
-	"statefulsets": "database",
-	"jobs":         "play",
-	"cronjobs":     "clock",
+	"workloads":    lucide.Layers,
+	"pods":         lucide.Box,
+	"deployments":  lucide.Rocket,
+	"replicasets":  lucide.Copy,
+	"daemonsets":   lucide.Cpu,
+	"statefulsets": lucide.Database,
+	"jobs":         lucide.Play,
+	"cronjobs":     lucide.Clock,
 
-	"services":        "network",
-	"ingresses":       "globe",
-	"endpointslices":  "locate",
-	"networkpolicies": "shield",
-	"ingressclasses":  "list",
+	"services":        lucide.Network,
+	"ingresses":       lucide.Globe,
+	"endpointslices":  lucide.Locate,
+	"networkpolicies": lucide.Shield,
+	"ingressclasses":  lucide.List,
 
-	"configmaps":               "file-cog",
-	"secrets":                  "key-round",
-	"horizontalpodautoscalers": "gauge",
-	"limitranges":              "gauge",
-	"resourcequotas":           "chart-pie",
-	"poddisruptionbudgets":     "shield-alert",
+	"configmaps":               lucide.FileCog,
+	"secrets":                  lucide.KeyRound,
+	"horizontalpodautoscalers": lucide.Gauge,
+	"limitranges":              lucide.Gauge,
+	"resourcequotas":           lucide.ChartPie,
+	"poddisruptionbudgets":     lucide.ShieldAlert,
 
-	"persistentvolumes":      "hard-drive",
-	"persistentvolumeclaims": "hard-drive",
-	"volumeattachments":      "paperclip",
-	"storageclasses":         "archive",
-	"csidrivers":             "cpu",
-	"csinodes":               "server",
+	"persistentvolumes":      lucide.HardDrive,
+	"persistentvolumeclaims": lucide.HardDrive,
+	"volumeattachments":      lucide.Paperclip,
+	"storageclasses":         lucide.Archive,
+	"csidrivers":             lucide.Cpu,
+	"csinodes":               lucide.Server,
 
-	"serviceaccounts":     "user",
-	"roles":               "shield",
-	"rolebindings":        "link",
-	"clusterroles":        "shield",
-	"clusterrolebindings": "link",
+	"serviceaccounts":     lucide.User,
+	"roles":               lucide.Shield,
+	"rolebindings":        lucide.Link,
+	"clusterroles":        lucide.Shield,
+	"clusterrolebindings": lucide.Link,
 
-	"crds":                              "puzzle",
-	"priorityclasses":                   "list-ordered",
-	"runtimeclasses":                    "terminal",
-	"mutatingwebhookconfigurations":     "webhook",
-	"validatingwebhookconfigurations":   "webhook",
-	"validatingadmissionpolicies":       "scale",
-	"validatingadmissionpolicybindings": "scale",
+	"crds":                              lucide.Puzzle,
+	"priorityclasses":                   lucide.ListOrdered,
+	"runtimeclasses":                    lucide.Terminal,
+	"mutatingwebhookconfigurations":     lucide.Webhook,
+	"validatingwebhookconfigurations":   lucide.Webhook,
+	"validatingadmissionpolicies":       lucide.Scale,
+	"validatingadmissionpolicybindings": lucide.Scale,
 
-	"helm": "package",
+	"helm": lucide.Package,
 
-	"argo":                 "gauge",
-	"argo-applications":    "git-branch",
-	"argo-applicationsets": "layers",
-	"argo-appprojects":     "folder-sync",
-	"argo-repositories":    "database",
-	"argo-clusters":        "globe",
+	"argo":                 lucide.Gauge,
+	"argo-applications":    lucide.GitBranch,
+	"argo-applicationsets": lucide.Layers,
+	"argo-appprojects":     lucide.FolderSync,
+	"argo-repositories":    lucide.Database,
+	"argo-clusters":        lucide.Globe,
 
-	"istio-virtualservices":        "route",
-	"istio-destinationrules":       "split",
-	"istio-gateways":               "door-open",
-	"istio-serviceentries":         "globe",
-	"istio-sidecars":               "box",
-	"istio-peerauthentications":    "shield",
-	"istio-authorizationpolicies":  "shield-alert",
-	"istio-requestauthentications": "key-round",
-	"settings":                     "settings",
-	"catalog":                      "plus",
+	"istio-virtualservices":        lucide.Route,
+	"istio-destinationrules":       lucide.Split,
+	"istio-gateways":               lucide.DoorOpen,
+	"istio-serviceentries":         lucide.Globe,
+	"istio-sidecars":               lucide.Box,
+	"istio-peerauthentications":    lucide.Shield,
+	"istio-authorizationpolicies":  lucide.ShieldAlert,
+	"istio-requestauthentications": lucide.KeyRound,
+	"settings":                     lucide.Settings,
 }

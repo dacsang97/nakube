@@ -9,8 +9,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/component-helpers/resource"
 
 	"github.com/dacsang97/nakube/internal/cluster"
+	kit "github.com/dacsang97/nakube/internal/ui"
 )
 
 const (
@@ -78,9 +81,17 @@ type Snapshot struct {
 	Memory      string
 	MetricsOK   bool
 	NotReady    []string
-	Nodes       []nodeFact
-	Pods        []podFact
-	Events      []Event
+	// Cordoned names the nodes with spec.unschedulable, sorted.
+	Cordoned []string
+	Nodes    []nodeFact
+	Pods     []podFact
+	Events   []Event
+	// Usage is the latest per-node metrics-server response, only while the
+	// latest poll succeeded.
+	Usage []cluster.NodeUsage
+	// UnassignedPending counts Pending pods no node has taken yet, which
+	// belong to no node role.
+	UnassignedPending int
 }
 
 // Event is one warning, newest first when listed.
@@ -105,6 +116,8 @@ func (s Snapshot) WarningsText() string {
 
 type nodeFact struct {
 	Name             string
+	UID              types.UID
+	Created          time.Time
 	Master           bool
 	Ready            bool
 	CPUAlloc, CPUCap int64
@@ -127,6 +140,9 @@ func From(nodes map[string]*corev1.Node, pods map[string]*corev1.Pod, events map
 		Memory:    metricsText(usageErr, usage.Available, formatBytes(usage.MemoryBytes)),
 		MetricsOK: usage.Available && usageErr == nil,
 	}
+	if s.MetricsOK {
+		s.Usage = append([]cluster.NodeUsage(nil), usage.Nodes...)
+	}
 	var notReady []string
 	for _, n := range nodes {
 		if n == nil {
@@ -135,6 +151,8 @@ func From(nodes map[string]*corev1.Node, pods map[string]*corev1.Pod, events map
 		s.NodesTotal++
 		fact := nodeFact{
 			Name:     n.Name,
+			UID:      n.UID,
+			Created:  n.CreationTimestamp.Time,
 			Master:   masterNode(n),
 			Ready:    cluster.NodeReady(n),
 			CPUAlloc: n.Status.Allocatable.Cpu().MilliValue(),
@@ -145,6 +163,9 @@ func From(nodes map[string]*corev1.Node, pods map[string]*corev1.Pod, events map
 			PodCap:   n.Status.Capacity.Pods().Value(),
 		}
 		s.Nodes = append(s.Nodes, fact)
+		if n.Spec.Unschedulable {
+			s.Cordoned = append(s.Cordoned, n.Name)
+		}
 		if fact.Ready {
 			s.NodesReady++
 			continue
@@ -152,6 +173,7 @@ func From(nodes map[string]*corev1.Node, pods map[string]*corev1.Pod, events map
 		notReady = append(notReady, n.Name)
 	}
 	sort.Strings(notReady)
+	sort.Strings(s.Cordoned)
 	s.NotReady = notReady
 	sort.Slice(s.Nodes, func(i, j int) bool { return s.Nodes[i].Name < s.Nodes[j].Name })
 	for _, p := range pods {
@@ -162,8 +184,10 @@ func From(nodes map[string]*corev1.Node, pods map[string]*corev1.Pod, events map
 		if p.Status.Phase == corev1.PodRunning {
 			s.PodsRunning++
 		}
-		reqCPU, limCPU := podCPU(p)
-		reqMem, limMem := podMemory(p)
+		if p.Spec.NodeName == "" && p.Status.Phase == corev1.PodPending {
+			s.UnassignedPending++
+		}
+		reqCPU, limCPU, reqMem, limMem := podResources(p)
 		s.Pods = append(s.Pods, podFact{
 			Node:       p.Spec.NodeName,
 			Phase:      p.Status.Phase,
@@ -199,7 +223,14 @@ func From(nodes map[string]*corev1.Node, pods map[string]*corev1.Pod, events map
 	return s
 }
 
-// Point is one bucket of a history. OK false is a gap, not a measured zero.
+// PollInterval is how often the desktop reads metrics-server. A stretch of
+// history longer than two polls without a reading is a gap, not a line.
+const PollInterval = 15 * time.Second
+
+// SourceLocal names history kept by this app from metrics-server readings.
+const SourceLocal = "Metrics Server · local history"
+
+// Point is one reading of a history. OK false is a gap, not a measured zero.
 type Point struct {
 	At    time.Time
 	Value float64
@@ -207,13 +238,33 @@ type Point struct {
 }
 
 // Series is usage, requests, and limits against allocatable and capacity.
-// UsageOK is false when this window has no metrics sample. Requests and
-// limits come from pod specs.
+// UsageOK is false unless every node of the role reported in the latest
+// poll: Reporting of Expected says how many did. Requests and limits come
+// from the specs of the pods bound to those nodes.
 type Series struct {
 	Usage, Requests, Limits float64
 	Allocatable, Capacity   float64
 	UsageOK                 bool
 	OverLimit               bool
+	Reporting, Expected     int
+}
+
+// NodeRef identifies one node of the selected role.
+type NodeRef struct {
+	Name    string
+	UID     string
+	Created time.Time
+}
+
+// Timeline is what the usage chart draws: timestamped points over
+// Start..End from one source. A Note says why the source is not the one
+// asked for. Loading means a better source is still being fetched.
+type Timeline struct {
+	Start, End time.Time
+	Points     []Point
+	Source     string
+	Note       string
+	Loading    bool
 }
 
 // Presented is what the screen draws for one role, metric, and window.
@@ -223,22 +274,24 @@ type Presented struct {
 	Window     Window
 	HasMaster  bool
 	HasWorker  bool
+	Nodes      []NodeRef
 	CPU        Series
 	Memory     Series
 	Pods       Series
 	Running    int
 	Pending    int
 	Failed     int
-	History    []Point
-	CPUHist    []float64
-	MemHist    []float64
+	Unassigned int
+	Timeline   Timeline
 	Events     []Event
 	Start, End time.Time
 	MetricsOK  bool
 }
 
 // Present filters the snapshot to one node role and one time window.
-// It does not invent a usage point for a bucket with no sample.
+// Current readings come from the latest poll, so the window never changes
+// them; only the timeline follows the window. It does not invent a usage
+// point for a poll that had none.
 func Present(s Snapshot, role, metric, window string, samples []Sample, now time.Time) Presented {
 	if role != Master {
 		role = Worker
@@ -249,8 +302,8 @@ func Present(s Snapshot, role, metric, window string, samples []Sample, now time
 	w := WindowBy(window)
 	hasMaster, hasWorker := false, false
 	names := map[string]bool{}
-	var cpu, mem Series
-	var pods Series
+	var refs []NodeRef
+	var cpu, mem, pods Series
 	for _, n := range s.Nodes {
 		if n.Master {
 			hasMaster = true
@@ -261,6 +314,7 @@ func Present(s Snapshot, role, metric, window string, samples []Sample, now time
 			continue
 		}
 		names[n.Name] = true
+		refs = append(refs, NodeRef{Name: n.Name, UID: string(n.UID), Created: n.Created})
 		cpu.Allocatable += float64(n.CPUAlloc)
 		cpu.Capacity += float64(n.CPUCap)
 		mem.Allocatable += float64(n.MemAlloc)
@@ -273,120 +327,142 @@ func Present(s Snapshot, role, metric, window string, samples []Sample, now time
 		if p.Node == "" || !names[p.Node] {
 			continue
 		}
-		cpu.Requests += float64(p.CPURequest)
-		cpu.Limits += float64(p.CPULimit)
-		mem.Requests += float64(p.MemRequest)
-		mem.Limits += float64(p.MemLimit)
-		pods.Usage += 1
-		pods.UsageOK = true
 		switch p.Phase {
+		case corev1.PodFailed:
+			failed++
+			continue
+		case corev1.PodSucceeded:
+			continue
 		case corev1.PodRunning:
 			running++
 		case corev1.PodPending:
 			pending++
-		case corev1.PodFailed:
-			failed++
 		}
+		cpu.Requests += float64(p.CPURequest)
+		cpu.Limits += float64(p.CPULimit)
+		mem.Requests += float64(p.MemRequest)
+		mem.Limits += float64(p.MemLimit)
+		pods.Usage++
 	}
+	pods.UsageOK = len(names) > 0
 	pods.Requests = pods.Usage
+	pods.Expected = len(names)
+	pods.Reporting = len(names)
 	cpu.OverLimit = cpu.Allocatable > 0 && cpu.Limits > cpu.Allocatable
 	mem.OverLimit = mem.Allocatable > 0 && mem.Limits > mem.Allocatable
-	end := now
-	start := now.Add(-w.Dur)
-	cpuHist := buckets(samples, names, start, end, true)
-	memHist := buckets(samples, names, start, end, false)
+	cpu.Expected, mem.Expected = len(names), len(names)
 	if s.MetricsOK {
-		if v, ok := lastOK(cpuHist); ok {
-			cpu.Usage, cpu.UsageOK = v, true
-		}
-		if v, ok := lastOK(memHist); ok {
-			mem.Usage, mem.UsageOK = v, true
+		cpu.Usage, mem.Usage, cpu.Reporting = latestUsage(s.Usage, names)
+		mem.Reporting = cpu.Reporting
+		complete := len(names) > 0 && cpu.Reporting == len(names)
+		cpu.UsageOK, mem.UsageOK = complete, complete
+		if !complete {
+			cpu.Usage, mem.Usage = 0, 0
 		}
 	}
-	hist := cpuHist
-	if metric == Memory {
-		hist = memHist
-	}
+	start := now.Add(-w.Dur)
 	return Presented{
 		Role: role, Metric: metric, Window: w,
 		HasMaster: hasMaster, HasWorker: hasWorker,
-		CPU: cpu, Memory: mem, Pods: pods,
-		Running: running, Pending: pending, Failed: failed,
-		History: hist, CPUHist: values(cpuHist), MemHist: values(memHist),
-		Events: s.Events, Start: start, End: end, MetricsOK: s.MetricsOK,
+		Nodes: refs,
+		CPU:   cpu, Memory: mem, Pods: pods,
+		Running: running, Pending: pending, Failed: failed, Unassigned: s.UnassignedPending,
+		Timeline: Timeline{
+			Start: start, End: now, Source: SourceLocal,
+			Points: localHistory(samples, refs, start, now, metric == CPU),
+		},
+		Events: s.Events, Start: start, End: now, MetricsOK: s.MetricsOK,
 	}
 }
 
-func buckets(samples []Sample, names map[string]bool, start, end time.Time, cpu bool) []Point {
-	const n = 16
-	out := make([]Point, n)
-	span := end.Sub(start)
-	if span <= 0 {
-		span = time.Second
+// latestUsage sums the nodes of a role in one response. A node named twice
+// is ambiguous and does not count as reporting.
+func latestUsage(nodes []cluster.NodeUsage, names map[string]bool) (cpu, mem float64, reporting int) {
+	seen := map[string]int{}
+	for _, n := range nodes {
+		if names[n.Name] {
+			seen[n.Name]++
+		}
 	}
-	step := span / n
-	for i := range out {
-		out[i].At = start.Add(step*time.Duration(i) + step/2)
-		out[i].Value = math.NaN()
+	for _, n := range nodes {
+		if names[n.Name] && seen[n.Name] == 1 {
+			cpu += float64(n.CPUMilli)
+			mem += float64(n.MemoryBytes)
+			reporting++
+		}
+	}
+	return cpu, mem, reporting
+}
+
+// localHistory is the role's readings inside start..end, one point per
+// poll. A poll that did not reach every node, a failed poll, and a stretch
+// with no polls are gaps. Readings from before the newest node of the role
+// was created are dropped: a node that reuses a name does not inherit the
+// old one's history.
+func localHistory(samples []Sample, nodes []NodeRef, start, end time.Time, cpu bool) []Point {
+	if len(nodes) == 0 {
+		return nil
+	}
+	var floor time.Time
+	for _, n := range nodes {
+		if n.Created.After(floor) {
+			floor = n.Created
+		}
+	}
+	var out []Point
+	gap := func(at time.Time) {
+		if len(out) > 0 && out[len(out)-1].OK {
+			out = append(out, Point{At: at, Value: math.NaN()})
+		}
 	}
 	for _, sample := range samples {
-		if sample.At.Before(start) || sample.At.After(end) {
+		if sample.At.Before(start) || sample.At.After(end) || sample.At.Before(floor) {
 			continue
 		}
-		sum, ok := sumRole(sample, names, cpu)
+		if n := len(out); n > 0 && out[n-1].OK && sample.At.Sub(out[n-1].At) > 2*PollInterval {
+			gap(out[n-1].At.Add(PollInterval))
+		}
+		sum, ok := sumRole(sample, nodes, cpu)
 		if !ok {
+			gap(sample.At)
 			continue
 		}
-		i := int(sample.At.Sub(start) / step)
-		if i < 0 {
-			i = 0
-		}
-		if i >= n {
-			i = n - 1
-		}
-		out[i].Value = sum
-		out[i].OK = true
-		out[i].At = sample.At
+		out = append(out, Point{At: sample.At, Value: sum, OK: true})
+	}
+	for len(out) > 0 && !out[len(out)-1].OK {
+		out = out[:len(out)-1]
 	}
 	return out
 }
 
-func sumRole(sample Sample, names map[string]bool, cpu bool) (float64, bool) {
+// sumRole totals a sample over exactly the role's nodes. One missing or
+// repeated node makes the total unknown.
+func sumRole(sample Sample, nodes []NodeRef, cpu bool) (float64, bool) {
+	if len(sample.Nodes) == 0 {
+		return 0, false
+	}
+	by := make(map[string]int, len(nodes))
+	for _, n := range nodes {
+		by[n.Name] = 0
+	}
 	var sum float64
-	hit := false
 	for _, n := range sample.Nodes {
-		if !names[n.Name] {
+		if _, ok := by[n.Name]; !ok {
 			continue
 		}
-		hit = true
+		by[n.Name]++
 		if cpu {
 			sum += float64(n.CPUMilli)
 		} else {
 			sum += float64(n.MemoryBytes)
 		}
 	}
-	return sum, hit
-}
-
-func lastOK(points []Point) (float64, bool) {
-	for i := len(points) - 1; i >= 0; i-- {
-		if points[i].OK {
-			return points[i].Value, true
+	for _, n := range by {
+		if n != 1 {
+			return 0, false
 		}
 	}
-	return 0, false
-}
-
-func values(points []Point) []float64 {
-	out := make([]float64, len(points))
-	for i, p := range points {
-		if p.OK {
-			out[i] = p.Value
-			continue
-		}
-		out[i] = math.NaN()
-	}
-	return out
+	return sum, true
 }
 
 func masterNode(n *corev1.Node) bool {
@@ -415,26 +491,15 @@ func nodeRole(key string) (string, bool) {
 	return role, true
 }
 
-func podCPU(p *corev1.Pod) (req, lim int64) {
+// podResources is what the scheduler counts for a pod: init containers,
+// sidecars, pod-level resources, and overhead included.
+func podResources(p *corev1.Pod) (reqCPU, limCPU, reqMem, limMem int64) {
 	if p == nil {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
-	for _, c := range p.Spec.Containers {
-		req += c.Resources.Requests.Cpu().MilliValue()
-		lim += c.Resources.Limits.Cpu().MilliValue()
-	}
-	return req, lim
-}
-
-func podMemory(p *corev1.Pod) (req, lim int64) {
-	if p == nil {
-		return 0, 0
-	}
-	for _, c := range p.Spec.Containers {
-		req += c.Resources.Requests.Memory().Value()
-		lim += c.Resources.Limits.Memory().Value()
-	}
-	return req, lim
+	req := resource.PodRequests(p, resource.PodResourcesOptions{})
+	lim := resource.PodLimits(p, resource.PodResourcesOptions{})
+	return req.Cpu().MilliValue(), lim.Cpu().MilliValue(), req.Memory().Value(), lim.Memory().Value()
 }
 
 func metricsText(err error, available bool, value string) string {
@@ -445,7 +510,7 @@ func metricsText(err error, available bool, value string) string {
 }
 
 func formatMilli(milli int64) string {
-	return fmt.Sprintf("%dm", milli)
+	return kit.MilliText(milli)
 }
 
 func formatBytes(n int64) string {
