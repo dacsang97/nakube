@@ -83,8 +83,16 @@ cleanup() {
 	rm -f "$base"
 }
 trap cleanup EXIT
+macos_identity=
+notary_profile=
+notary_keychain=
+if [ "$needs_macos" = true ]; then
+	macos_identity=$MACOS_SIGNING_IDENTITY
+	notary_profile=$NOTARY_KEYCHAIN_PROFILE
+	notary_keychain=${NOTARY_KEYCHAIN:-}
+fi
 
-"$python" - "${MACOS_SIGNING_IDENTITY:-}" "${NOTARY_KEYCHAIN_PROFILE:-}" "${NOTARY_KEYCHAIN:-}" "$repo" "$DESKTOP_UPDATE_PUBLIC_KEY" <<'PY'
+"$python" - "$macos_identity" "$notary_profile" "$notary_keychain" "$repo" "$DESKTOP_UPDATE_PUBLIC_KEY" <<'PY'
 import json
 import re
 import sys
