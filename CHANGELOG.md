@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/dacsang97/nakube/compare/desktop-v0.1.0...desktop-v0.1.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **desktop:** correct cross-platform release configuration ([#26](https://github.com/dacsang97/nakube/issues/26)) ([6a71653](https://github.com/dacsang97/nakube/commit/6a7165359ab1bcaaaaf0138796eb77b0d24a76c3))
+
 ## 0.1.0 (2026-12-08)
 
 
