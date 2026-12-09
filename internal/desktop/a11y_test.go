@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/dacsang97/nakube/internal/cluster"
 )
@@ -174,6 +175,13 @@ func TestFilterContextsAndRailReadTheirState(t *testing.T) {
 	if n := readAX(t, tt).mustNode(t, ui.RoleButton, "Collapse contexts"); !a.railExpanded || n.States&axExpanded == 0 {
 		t.Fatalf("rail expanded %v, reads %b", a.railExpanded, n.States)
 	}
+	a.contextSwitching = "prod"
+	tr = readAX(t, tt)
+	dev := tr.mustNodeIn(t, ui.RoleRadio, "dev", "Contexts")
+	prod := tr.mustNodeIn(t, ui.RoleRadio, "prod", "Contexts")
+	if dev.States&axChecked == 0 || prod.States&axChecked != 0 || !strings.Contains(prod.Description, "Connecting") {
+		t.Fatalf("pending switch replaced the current context or hid its status: dev=%+v prod=%+v", dev, prod)
+	}
 }
 
 func drawerOpen(tt *ui.Tester) bool {
@@ -332,6 +340,80 @@ func TestSearchShortcutsFocusTheListSearch(t *testing.T) {
 	tt.Type("pg")
 	if a.listQuery != "pg" {
 		t.Fatalf("typed after /: query %q", a.listQuery)
+	}
+}
+
+func TestWorkloadInventorySearchShortcuts(t *testing.T) {
+	a := isolatedApp(t)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-0"}}
+	a.workloadObjects = map[string]runtime.Object{"Pod/shop/api-0": pod}
+	a.pods["shop/api-0"] = pod
+	a.showScreen("workloads", false)
+	tt := ui.NewTester(a.view, 1440, 900)
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Type("api")
+	if a.listQuery != "api" {
+		t.Fatalf("typed after Cmd+F: query %q", a.listQuery)
+	}
+	if err := tt.Click("api-0"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if drawerOpen(tt) {
+		t.Fatal("Escape did not close workload details")
+	}
+	tt.Key(0, ui.KeySlash)
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("shop")
+	if a.listQuery != "shop" {
+		t.Fatalf("typed after /: query %q", a.listQuery)
+	}
+}
+
+func TestArgoEscapeRestoresTableFocus(t *testing.T) {
+	a := isolatedApp(t)
+	a.showScreen("argo-applications", false)
+	a.mu.Lock()
+	b := a.bodies[a.active]
+	b.listGen++ // Ignore the real reload; this test controls the list data.
+	b.listLoading = false
+	b.argoErr = ""
+	b.argoApps = []cluster.ArgoApp{{Namespace: "shop", Name: "demo-app"}}
+	a.projectListLocked(b)
+	a.row = -1
+	a.mu.Unlock()
+	tt := ui.NewTester(a.view, 1440, 900)
+	if err := tt.Click("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; ; i++ {
+		tr := readAX(t, tt)
+		if tr.within(tr.Focus, "Sync revision") {
+			break
+		}
+		if i == 60 {
+			t.Fatal("could not focus the Argo details panel")
+		}
+		tt.Key(0, ui.KeyTab)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if tt.HasText("Close details") {
+		t.Fatalf("Escape did not close Argo details (open=%v, row=%d, focusList=%v): %v", a.detailPanelOpen, a.row, a.focusList, tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	if !tt.HasText("Close details") {
+		t.Fatal("Enter after Escape did not reopen the selected application")
+	}
+}
+
+func TestShortcutReferenceIsReachableFromTheRail(t *testing.T) {
+	a := isolatedApp(t)
+	tt := ui.NewTester(a.view, 1100, 720)
+	if err := tt.Click("Keyboard shortcuts"); err != nil {
+		t.Fatal(err)
+	}
+	if a.settingsPage != "keys" || !tt.HasText("Search the list") {
+		t.Fatalf("rail shortcut did not open the keyboard reference: %v", tt.Texts())
 	}
 }
 

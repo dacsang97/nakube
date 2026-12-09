@@ -168,7 +168,9 @@ func statusRail(c *ui.Context, t *ui.Theme, kind KindSummary) {
 }
 
 func inventory(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int, state *ui.ListState, loading bool, now time.Time) (changed, submitted bool) {
-	kit.Panel(c, t).Padding(0).Gap(0).Children(func() {
+	panel := kit.Panel(c, t).Padding(0).Gap(0)
+	focus := kit.TakeListFocus(c, panel, query != nil)
+	panel.Children(func() {
 		ui.Row(c).Padding(16, 16, 10, 16).Gap(8).AlignItems(ui.Baseline).Children(func() {
 			ui.Text(c, "Inventory").FontSize(16).Bold()
 			if !loading {
@@ -177,7 +179,7 @@ func inventory(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int
 		})
 		ui.Row(c).Padding(0, 16, 12, 16).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 			if query != nil {
-				ui.SearchField(c, query).Grow(1).MinWidth(180).Label("Search workloads")
+				focus.SearchField(ui.SearchField(c, query).Grow(1).MinWidth(180).Label("Search workloads"))
 			}
 			if filter != nil {
 				ui.Segmented(c, filter, filters...).Label("Workload health")
@@ -207,6 +209,7 @@ func inventory(c *ui.Context, t *ui.Theme, page Page, query *string, filter *int
 				changed = changed || pick.Changed
 				activated = activated || pick.Activated
 			}).Height(360).FillWidth()
+			focus.Table(c, table)
 			changed, submitted = changed || table.Changed(), activated || table.Submitted()
 		}
 	})
@@ -243,7 +246,7 @@ func drawCell(c *ui.Context, t *ui.Theme, item Row, row, col int, state *ui.List
 			kit.Line(c, t, item.Status.Label(), statusTone(item.Status), on)
 		})
 	case 4:
-		kit.Line(c, t, item.ReadyText(), kit.ToneNone, on)
+		kit.Number(c, t, item.ReadyText(), kit.ToneNone, on)
 	case 5:
 		kit.Line(c, t, kit.Age(item.Created, now), kit.ToneMuted, on)
 	}

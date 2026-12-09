@@ -169,6 +169,57 @@ func TestRefreshButtonCallsBack(t *testing.T) {
 	}
 }
 
+func TestColumnWidthsStayStableThroughFilteringAndLiveUpdates(t *testing.T) {
+	list := List{
+		Title:   "Devices",
+		Columns: []string{"Name", "Namespace", "Revision"},
+		Query:   new(string),
+		Rows:    []Row{{Name: "web", Cells: []string{"web", "short", "1"}}},
+	}
+	tt := ui.NewTester(func(c *ui.Context) { Draw(c, c.Theme(), list) }, 960, 400)
+	x := func(name string) float32 {
+		t.Helper()
+		r, ok := tt.Find(name)
+		if !ok || r.W == 0 {
+			t.Fatalf("missing %s column: %v", name, tt.Texts())
+		}
+		return r.X
+	}
+	namespace, revision := x("Namespace"), x("Revision")
+	const long = "a-very-long-shared-prefix-for-a-long-running-workload-that-was-created-later"
+	list.Rows = append(list.Rows, Row{Name: long, Cells: []string{long, long, "100000000"}})
+	tt.Frame()
+	if x("Namespace") != namespace || x("Revision") != revision {
+		t.Fatal("new live rows resized the table")
+	}
+	*list.Query = long
+	tt.Frame()
+	if tt.HasText("web") || x("Namespace") != namespace || x("Revision") != revision {
+		t.Fatal("filtering changed the column widths or retained a hidden row")
+	}
+	list.Columns = []string{"Name", "Namespace", "Status"}
+	tt.Frame()
+	if x("Namespace") <= namespace {
+		t.Fatal("new column structure did not remeasure")
+	}
+}
+
+func TestUnavailableLiveUpdatesDoesNotHideRefreshOrRows(t *testing.T) {
+	clicks := 0
+	list := filterList("", func() { clicks++ })
+	list.LiveUnavailable = true
+	tt := ui.NewTester(func(c *ui.Context) { Draw(c, c.Theme(), list) }, 800, 600)
+	if !tt.HasText("Live updates unavailable") || !tt.HasText("web-1") {
+		t.Fatalf("missing live-watch status or existing rows: %v", tt.Texts())
+	}
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatal(err)
+	}
+	if clicks != 1 {
+		t.Fatalf("manual Refresh ran %d times", clicks)
+	}
+}
+
 var podColumns = []string{"Namespace", "Name", "Status", "Ready", "Restarts", "CPU", "Memory", "Age"}
 
 func drawPods(width int) *ui.Tester {

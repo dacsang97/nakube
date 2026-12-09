@@ -136,6 +136,13 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 	if a.detailPanel == nil {
 		return
 	}
+	a.mu.Lock()
+	confirmOpen := a.confirm != nil && a.confirm.Open
+	a.mu.Unlock()
+	if !confirmOpen && c.Shortcut(0, ui.KeyEscape) {
+		a.closeDetailPanel(c)
+		return
+	}
 	panel := a.detailPanel
 	width := a.detailPanelWidth(c)
 	density := detailDensity(width)
@@ -155,10 +162,7 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 					panel.onRemove()
 				}
 				if panelHeaderButton(c, t, "Close details", lucide.X, false).Clicked() {
-					a.row = -1
-					a.listKey = ""
-					a.detailPanel = nil
-					a.detailPanelOpen = false
+					a.closeDetailPanel(c)
 				}
 			})
 		})
@@ -170,6 +174,13 @@ func (a *App) drawDetailPanel(c *ui.Context, t *ui.Theme) {
 		})
 		a.detailResize(c, width)
 	})
+}
+
+func (a *App) closeDetailPanel(c *ui.Context) {
+	a.detailPanel = nil
+	a.detailPanelOpen = false
+	a.focusList = true
+	c.After(0)
 }
 
 // copyTitle paints a header's title, led by its kind's icon, as the way to
@@ -313,7 +324,7 @@ func (a *App) sideWidth() float32 {
 	return a.sidebarWidth
 }
 
-func (a *App) drawActivityBar(c *ui.Context, t *ui.Theme, current string, contexts, labels []string) {
+func (a *App) drawActivityBar(c *ui.Context, t *ui.Theme, current, switching string, contexts, labels []string) {
 	a.ensureCatalog()
 	page := ""
 	if a.router != nil {
@@ -335,11 +346,14 @@ func (a *App) drawActivityBar(c *ui.Context, t *ui.Theme, current string, contex
 		ui.Scroll(c).Grow(1).FillHeight().Shrink(0).Children(func() {
 			ui.Column(c).Padding(4, 0).Gap(4).Role(ui.RoleRadioGroup).Label("Contexts").Children(func() {
 				for i, name := range contexts {
-					a.railContextButton(c, t, name, labels[i], name == current, wide)
+					a.railContextButton(c, t, name, labels[i], name == current, name != current && name == switching, wide, switching != "")
 				}
 			})
 		})
 		ui.Column(c).Shrink(0).Padding(4, 0).Gap(4).Children(func() {
+			a.activityButton(c, t, lucide.Keyboard, "Keyboard shortcuts", "Keyboard shortcuts", false, wide, func() {
+				a.openSettingsPage("keys")
+			})
 			a.activityButton(c, t, lucide.Settings, "Settings", "Settings", page == "settings", wide, func() {
 				a.togglePage("/settings")
 			})
@@ -398,12 +412,17 @@ func (a *App) activityButton(c *ui.Context, t *ui.Theme, icon, tip, label string
 	return btn
 }
 
-func (a *App) railContextButton(c *ui.Context, t *ui.Theme, name, displayName string, active, expanded bool) {
+func (a *App) railContextButton(c *ui.Context, t *ui.Theme, name, displayName string, active, pending, expanded, switching bool) {
 	railSlot(c, expanded).Children(func() {
 		// One of the contexts is the current one: a radio button each, in
 		// the "Contexts" group, read as "orbstack, selected".
 		btn := railButton(c, expanded).Role(ui.RoleRadio).Checked(active)
-		btn.Tooltip(name).Label(name)
+		tip, icon, color := name, lucide.Server, contextColor(name)
+		if pending {
+			tip = name + " — Connecting…"
+			icon, color = lucide.LoaderCircle, t.TextMuted
+		}
+		btn.Tooltip(tip).Label(name).Disabled(switching && !active && !pending)
 		if active {
 			btn.TextColor(t.Text).Background(t.SurfacePressed)
 		} else {
@@ -413,11 +432,13 @@ func (a *App) railContextButton(c *ui.Context, t *ui.Theme, name, displayName st
 			}
 		}
 		btn.Children(func() {
-			ui.Icon(c, kit.Icon(lucide.Server)).Size(20, 20).TextColor(contextColor(name))
+			ui.Icon(c, kit.Icon(icon)).Size(20, 20).TextColor(color)
 			if expanded {
 				ui.Text(c, displayName).FontSize(13).SingleLine().Grow(1).MinWidth(0)
 				if active {
 					ui.Box(c).Size(6, 6).Shrink(0).Radius(3).Background(t.Success)
+				} else if pending {
+					ui.Text(c, "Connecting…").FontSize(11).Shrink(0)
 				}
 			} else if active {
 				// Top-right corner of the button, clear of the icon; the ring

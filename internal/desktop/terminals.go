@@ -69,8 +69,10 @@ func (a *App) drawLogs(c *ui.Context, t *ui.Theme) {
 	shown, err := FilterLines(all, filter)
 	lines := make([]logs.Line, len(shown))
 	for i, line := range shown {
-		source := lineSource(line)
-		lines[i] = logs.Line{Pod: source, Label: logs.SourceLabel(source), Color: PodColor(line.Pod), Time: clockTime(line.Time), Text: line.Text}
+		lines[i] = logs.Line{Time: clockTime(line.Time), Text: line.Text}
+		if fanout {
+			lines[i].Pod, lines[i].Color = lineSource(line), PodColor(line.Pod)
+		}
 	}
 	previous, stamps := tgt.previous, tgt.timestamps
 	page := logs.Page{

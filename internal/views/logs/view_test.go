@@ -153,6 +153,12 @@ func TestSourceLabelKeepsDistinguishingTail(t *testing.T) {
 	if a == b || !strings.HasSuffix(a, "hmhcm/logger") || !strings.HasSuffix(b, "mdqt7/logger") || !strings.HasPrefix(a, "…") {
 		t.Fatalf("labels %q and %q", a, b)
 	}
+	const longContainer = "long-shared-container-name-for-every-replica"
+	a = SourceLabel("demo-web-5d46484d7c-hmhcm/" + longContainer)
+	b = SourceLabel("demo-web-5d46484d7c-mdqt7/" + longContainer)
+	if a == b || !strings.Contains(a, "hmhcm/") || !strings.Contains(b, "mdqt7/") || !strings.HasSuffix(a, "…") {
+		t.Fatalf("a long container hid the pod suffix: %q and %q", a, b)
+	}
 	if got := SourceLabel("web-0/app"); got != "web-0/app" {
 		t.Fatalf("short source cut: %q", got)
 	}
@@ -186,7 +192,7 @@ func TestStreamErrorAndNoticeDrawInTheView(t *testing.T) {
 }
 
 // TestToolbarRows pins the toolbar's layout: every control on one row in a
-// 900px panel, and on no more than two at 600px.
+// 900px panel, on no more than two at 600px, and reachable at 320px.
 func TestToolbarRows(t *testing.T) {
 	stamps, prev := false, false
 	page := Page{
@@ -227,4 +233,5 @@ func TestToolbarRows(t *testing.T) {
 	if n := rows(600); n > 2 {
 		t.Fatalf("toolbar takes %d rows at 600px, want at most 2", n)
 	}
+	rows(320)
 }

@@ -331,18 +331,31 @@ func (a *App) metricsView(key metricsKey, now time.Time) metrics.View {
 		go a.runMetricsFetch(key, e)
 	}
 	view := e.view
-	view.Tab = key.Tab
+	view.Tab, view.Range = key.Tab, key.Range
 	if e.fetched.IsZero() {
 		view.Loading = true
 		last := a.metricsShown
+		previous := last.key.Range
 		last.key.Range = key.Range
-		if last.key == key && last.view.Err == "" && len(last.view.Results) > 0 {
+		if previous != key.Range && last.key == key && last.view.Err == "" && hasMetricPoints(last.view.Results) {
 			view.Source, view.Results = last.view.Source, last.view.Results
+			view.PreviousRange = previous
 		}
 	} else {
 		a.metricsShown = metricsShown{key: key, view: view}
 	}
 	return view
+}
+
+func hasMetricPoints(results []metrics.Result) bool {
+	for _, series := range results {
+		for _, point := range series.Points {
+			if point.OK {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // runMetricsFetch writes into e only while e is still the key's entry: a

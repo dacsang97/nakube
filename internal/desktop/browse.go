@@ -154,19 +154,23 @@ func (a *App) drawList(c *ui.Context, t *ui.Theme, selected string, snap listSna
 	}
 	a.bindList(selected, keys)
 	list := resource.List{
-		Title:   labelFor(selected),
-		Err:     snap.err,
-		Notice:  snap.notice,
-		Empty:   a.emptyListText(selected),
-		Loading: snap.loading,
-		Columns: cols,
-		Rows:    rows,
-		State:   &a.listState,
-		Query:   &a.listQuery,
-		Tools:   tools,
+		Title:           labelFor(selected),
+		Err:             snap.err,
+		Notice:          snap.notice,
+		Empty:           a.emptyListText(selected),
+		Loading:         snap.loading,
+		LiveUnavailable: a.liveUnavailable(),
+		Columns:         cols,
+		Rows:            rows,
+		State:           &a.listState,
+		Query:           &a.listQuery,
+		Tools:           tools,
 	}
 	if !isLive(selected) {
-		list.OnRefresh = func() { a.loadList(selected) }
+		list.OnRefresh = func() {
+			a.retryLiveWatch()
+			a.loadList(selected)
+		}
 	}
 	if selected != "helm" && selected != "port-forwards" {
 		// Every Kubernetes object list, CRD screens included, can start a
@@ -316,10 +320,70 @@ func (a *App) runAction(row listRow, action string) {
 	a.ask(row, action)
 }
 
-// drainDefaults are the options a drain dialog captures: DaemonSet pods and
-// emptyDir data are expected on most nodes, like Lens's drain. Unmanaged pods
-// still refuse the drain.
-var drainDefaults = cluster.DrainOptions{IgnoreDaemonSets: true, DeleteEmptyDirData: true}
+// drainDefaults are the options a drain dialog opens with. Discarding
+// emptyDir data is destructive, so it is never the default: the user
+// opts in with the dialog's checkbox. DaemonSet pods are expected on
+// most nodes; unmanaged pods still refuse the drain.
+var drainDefaults = cluster.DrainOptions{IgnoreDaemonSets: true, DeleteEmptyDirData: false}
+
+// actionKey identifies one pending operation for duplicate prevention.
+func actionKey(c Confirm) string {
+	if c.Action == "refresh-all" {
+		return c.Action
+	}
+	return c.Action + "|" + c.Kind + "|" + c.Namespace + "|" + c.Name
+}
+
+// actionRef is the object the way a status line names it: "node worker-1"
+// or "pod web/api".
+func actionRef(c Confirm) string {
+	if len(c.Targets) > 0 {
+		return c.Name
+	}
+	kind := strings.ToLower(c.Kind)
+	if c.Namespace != "" {
+		return kind + " " + c.Namespace + "/" + c.Name
+	}
+	return kind + " " + c.Name
+}
+
+// actionVerbs are the in-progress and completed forms of one action, for
+// the status line a confirmed operation leaves while it runs.
+func actionVerbs(action string) (ing, ed string) {
+	switch action {
+	case "delete":
+		return "Deleting", "deleted"
+	case "restart":
+		return "Restarting", "restarted"
+	case "scale":
+		return "Scaling", "scaled"
+	case "cordon":
+		return "Cordoning", "cordoned"
+	case "uncordon":
+		return "Uncordoning", "uncordoned"
+	case "drain":
+		return "Draining", "drained"
+	case "evict":
+		return "Evicting", "evicted"
+	case "trigger":
+		return "Triggering", "triggered"
+	case "suspend":
+		return "Suspending", "suspended"
+	case "resume":
+		return "Resuming", "resumed"
+	case "sync", "sync-drift":
+		return "Syncing", "synced"
+	case "refresh", "refresh-all":
+		return "Refreshing", "refreshed"
+	case "hard-refresh":
+		return "Hard-refreshing", "hard-refreshed"
+	case "rollback":
+		return "Rolling back", "rolled back"
+	case "uninstall":
+		return "Uninstalling", "uninstalled"
+	}
+	return "Applying", "applied"
+}
 
 func (a *App) ask(row listRow, action string) {
 	c := Confirm{
@@ -348,7 +412,19 @@ func (a *App) ask(row listRow, action string) {
 	case "drain":
 		c.Drain = drainDefaults
 	}
+	key := actionKey(c)
 	a.mu.Lock()
+	if a.contextSwitching != "" {
+		a.mu.Unlock()
+		a.setErr("wait for the context switch to finish")
+		return
+	}
+	if a.pendingKey == key {
+		ing, _ := actionVerbs(action)
+		a.mu.Unlock()
+		a.setErr(ing + " " + actionRef(c) + " is already in progress")
+		return
+	}
 	a.confirm = &c
 	a.mu.Unlock()
 	a.invalidate()
@@ -362,10 +438,42 @@ func (a *App) applyConfirm() {
 	}
 	c := *a.confirm
 	a.confirm.Open = false
+	a.startActionLocked(c)
+}
+
+// startActionLocked takes over the lock from the dialog or a direct
+// action, registers the operation, then starts it after releasing the lock.
+func (a *App) startActionLocked(c Confirm) {
+	if a.contextSwitching != "" {
+		a.mu.Unlock()
+		a.setErr("wait for the context switch to finish")
+		return
+	}
+	key := actionKey(c)
+	if a.pendingKey == key {
+		a.mu.Unlock()
+		return
+	}
+	if a.pendingKey != "" {
+		a.mu.Unlock()
+		a.setErr("wait for the current action to finish")
+		return
+	}
+	ing, ed := actionVerbs(c.Action)
+	a.pendingKey = key
+	a.errText = ""
+	a.pendingAction = ing + " " + actionRef(c) + "…"
 	selected, owner := a.selected, a.active
 	a.mu.Unlock()
+	a.invalidate()
 	go func() {
 		err := a.runConfirmed(c)
+		a.mu.Lock()
+		if a.pendingKey == key {
+			a.pendingKey = ""
+			a.pendingAction = ""
+		}
+		a.mu.Unlock()
 		if err != nil {
 			a.setErr(publicError(err))
 			return
@@ -375,6 +483,7 @@ func (a *App) applyConfirm() {
 			a.dropNavFor(owner, cluster.Identity{Kind: c.Kind, Namespace: c.Namespace, Name: c.Name})
 		}
 		a.setErr("")
+		a.setActionNotice(actionRef(c) + " " + ed)
 		a.loadList(selected)
 	}()
 }
@@ -452,7 +561,7 @@ func (a *App) startForward(row listRow) {
 
 func (a *App) startForwardFor(row listRow, key string) {
 	a.mu.Lock()
-	switching := a.podEnvSwitching
+	switching := a.contextSwitching != ""
 	a.mu.Unlock()
 	if switching {
 		a.setErr("wait for the context switch to finish")
@@ -540,7 +649,7 @@ func (a *App) startForwardFor(row listRow, key string) {
 
 func (a *App) forwardContextValid(contextName string) bool {
 	a.mu.Lock()
-	switching := a.podEnvSwitching
+	switching := a.contextSwitching != ""
 	a.mu.Unlock()
 	return !switching && contextName == a.session.Current()
 }

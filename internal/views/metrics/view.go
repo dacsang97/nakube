@@ -76,14 +76,19 @@ func toolbar(c *ui.Context, t *ui.Theme, tab *string, hover *int, icons Icons) {
 }
 
 func body(c *ui.Context, t *ui.Theme, v View, hover *int) {
-	if v.Tab == cluster.MetricFilesystem && v.Err == "" && len(v.Results) > 0 {
+	if v.Err != "" {
+		ui.Text(c, "Metrics error: "+v.Err).TextColor(t.Danger)
+		return
+	}
+	if v.Loading && v.PreviousRange != "" {
+		ui.Text(c, "Loading "+v.Range+" · showing previous "+v.PreviousRange).FontSize(12).TextColor(t.TextMuted)
+	}
+	if v.Tab == cluster.MetricFilesystem && len(v.Results) > 0 {
 		filesystem(c, t, v, hover)
 		return
 	}
 	traces := Traces(v.Tab, v.Results)
 	switch {
-	case v.Err != "":
-		ui.Text(c, v.Err).TextColor(t.TextMuted)
 	case v.Loading && len(traces) == 0:
 		kit.Status(c, "Loading metrics").Children(func() {
 			kit.Block(c, t, 160, 6)

@@ -123,8 +123,12 @@ func TestDrawStates(t *testing.T) {
 	if tt := draw(View{Tab: cluster.MetricCPU, Loading: true}); !tt.HasText("CPU") || !tt.HasText("Loading metrics") {
 		t.Fatalf("loading lost its controls %v", tt.Texts())
 	}
-	if tt := draw(View{Tab: cluster.MetricCPU, Err: "Prometheus not found. Set its service in Settings."}); !tt.HasText("Prometheus not found. Set its service in Settings.") {
+	if tt := draw(View{Tab: cluster.MetricCPU, Err: "Prometheus not found. Set its service in Settings."}); !tt.HasText("Metrics error: Prometheus not found. Set its service in Settings.") {
 		t.Fatalf("error not shown %v", tt.Texts())
+	}
+	borrowed := draw(View{Tab: cluster.MetricCPU, Range: "1h", PreviousRange: "15m", Loading: true, Results: []Result{{Name: "Usage", Points: points(true)}}})
+	if !borrowed.HasText("Loading 1h · showing previous 15m") || !borrowed.HasText("Usage") {
+		t.Fatalf("borrowed chart missing its range disclosure: %v", borrowed.Texts())
 	}
 	tt := draw(View{Tab: cluster.MetricCPU, Source: "monitoring/prometheus-operated:9090", Results: []Result{{Name: "Usage", Points: points(true, true)}}})
 	if !tt.HasText("Displaying metrics from Prometheus: monitoring/prometheus-operated:9090") || !tt.HasText("Usage") {

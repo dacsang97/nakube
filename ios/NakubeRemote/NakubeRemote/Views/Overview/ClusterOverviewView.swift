@@ -14,8 +14,12 @@ struct ClusterOverviewView: View {
         List {
             if let errorText {
                 Section {
-                    ErrorMessageView(title: "Couldn’t load overview", message: errorText)
+                    ErrorMessageView(
+                        title: overview == nil ? "Couldn’t load overview" : "Couldn’t refresh overview",
+                        message: errorText
+                    )
                     Button("Try Again") { refreshID = UUID() }
+                        .disabled(loading)
                         .accessibilityIdentifier("overview.retry")
                 }
             }
@@ -57,7 +61,8 @@ struct ClusterOverviewView: View {
                 }
                 if let updatedAt {
                     Section {
-                        Text("Updated \(updatedAt.formatted(date: .omitted, time: .standard))")
+                        let time = updatedAt.formatted(date: .omitted, time: .standard)
+                        Text(errorText == nil ? "Updated \(time)" : "Stale · Last updated \(time)")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
@@ -72,18 +77,21 @@ struct ClusterOverviewView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { refreshID = UUID() } label: {
-                    Label("Refresh Overview", systemImage: "arrow.clockwise")
+                if loading && overview != nil {
+                    ProgressView().accessibilityLabel("Refreshing overview")
+                } else {
+                    Button { refreshID = UUID() } label: {
+                        Label("Refresh Overview", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(loading)
                 }
-                .disabled(loading)
             }
         }
         .refreshable { await refresh() }
         .task(id: refreshID) { await refresh() }
         .onDisappear {
             requestID = UUID()
-            overview = nil
-            updatedAt = nil
+            loading = false
         }
     }
 
@@ -92,10 +100,7 @@ struct ClusterOverviewView: View {
         let id = UUID()
         requestID = id
         loading = true
-        errorText = nil
-        // Clear previous metrics on refresh too: a failed request must not look live.
-        overview = nil
-        updatedAt = nil
+        if overview == nil { errorText = nil }
         defer { if requestID == id { loading = false } }
         do {
             let result = try await DesktopAPI(host: host).overview(context: context.name)
@@ -103,6 +108,7 @@ struct ClusterOverviewView: View {
             guard requestID == id else { return }
             overview = result
             updatedAt = Date()
+            errorText = nil
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             errorText = connectionMessage(error)

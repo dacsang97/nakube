@@ -6,20 +6,27 @@ import "github.com/egoist/mygo/ui"
 // on means the row is chosen: its face is the accent, so a tone color
 // would sink into it. The text takes the accent's own text color instead.
 func Line(c *ui.Context, t *ui.Theme, text string, tone Tone, on bool) {
+	line(c, t, text, tone, on)
+}
+
+// Number paints a table value aligned to its trailing edge.
+func Number(c *ui.Context, t *ui.Theme, text string, tone Tone, on bool) {
+	line(c, t, text, tone, on).FillWidth().TextAlign(ui.End).FontFeatures("tnum")
+}
+
+func line(c *ui.Context, t *ui.Theme, text string, tone Tone, on bool) ui.Element {
 	if text == "" {
 		text = "—"
 	}
 	e := ui.Text(c, text).SingleLine()
-	if t == nil {
-		return
+	if t != nil {
+		if on {
+			e.TextColor(t.AccentText)
+		} else if tone != ToneNone {
+			e.TextColor(tone.Color(t))
+		}
 	}
-	if on {
-		e.TextColor(t.AccentText)
-		return
-	}
-	if tone != ToneNone {
-		e.TextColor(tone.Color(t))
-	}
+	return e
 }
 
 // UsageBar paints value against hi. Unknown, or a zero hi, is an em dash:

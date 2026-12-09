@@ -83,21 +83,22 @@ func Cell(c *ui.Context, selected *int, row int, content func()) CellPick {
 // Filter, or no Filters, hides the switch. Tools, when non-nil, draws extra
 // controls, as the namespace selector, at the start of the toolbar row.
 type Board struct {
-	Title   string
-	Count   string
-	Err     string
-	Notice  string
-	Empty   string
-	Loading bool
-	Query   *string
-	Hint    string
-	Filters []string
-	Filter  *int
-	Columns []Column
-	Rows    int
-	State   *ui.ListState
-	Cell    func(c *ui.Context, row, col int)
-	Tools   func()
+	Title           string
+	Count           string
+	Err             string
+	Notice          string
+	Empty           string
+	Loading         bool
+	LiveUnavailable bool
+	Query           *string
+	Hint            string
+	Filters         []string
+	Filter          *int
+	Columns         []Column
+	Rows            int
+	State           *ui.ListState
+	Cell            func(c *ui.Context, row, col int)
+	Tools           func()
 	// OnRefresh, when non-nil, shows a Refresh button; OnCreate a
 	// "+ Create" one, at the end of the header row.
 	OnRefresh func()
@@ -134,24 +135,67 @@ func FocusTable(c *ui.Context) { focusRequests(c).table = true }
 // focus later.
 func DropFocusRequests(c *ui.Context) { *focusRequests(c) = boardFocus{} }
 
+// ListFocus applies the board's keyboard behavior to a custom list layout.
+// Create it on the list's stable container before building its controls.
+type ListFocus struct {
+	query *bool
+	focus boardFocus
+}
+
+// TakeListFocus consumes the current window's requests for this list.
+func TakeListFocus(c *ui.Context, list ui.Element, searchable bool) ListFocus {
+	req := focusRequests(c)
+	focus := *req
+	*req = boardFocus{}
+	focus.lost = !c.Root().FocusWithin()
+	var query *bool
+	if searchable {
+		// The table asks after the search field has built, for next frame.
+		query = ui.Local(list, "focus-search", func() bool { return false })
+		*query = *query || focus.search
+	}
+	return ListFocus{query: query, focus: focus}
+}
+
+// SearchField applies a pending search shortcut to the field.
+func (f ListFocus) SearchField(field ui.Element) {
+	focusSearchField(f.query, field)
+}
+
+// Table restores focus or listens for "/" from the table.
+func (f ListFocus) Table(c *ui.Context, table ui.Element) {
+	f.afterTable(c, tableKeys(table, f.focus, 0))
+}
+
+func (f ListFocus) afterTable(c *ui.Context, search bool) {
+	if search && f.query != nil {
+		*f.query = true
+		c.After(0)
+	}
+}
+
+func focusSearchField(request *bool, field ui.Element) {
+	if request != nil && *request {
+		*request = false
+		field.Focus().ScrollIntoView()
+	}
+}
+
 // DrawBoard paints a board. It does not load, search, or sort the rows.
 func DrawBoard(c *ui.Context, t *ui.Theme, b Board) Selection {
 	changed, submitted, search := false, false, false
 	board := ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Gap(12)
-	// "/" in the table asks in one build for the search field, which the
-	// header built before it focuses in the next.
-	slash := ui.Local(board, "focus-search", func() bool { return false })
-	req := focusRequests(c)
-	b.focus = *req
-	*req = boardFocus{}
-	*slash = *slash || b.focus.search && b.Query != nil
-	b.focus.lost = !c.Root().FocusWithin()
+	focus := TakeListFocus(c, board, b.Query != nil)
+	b.focus = focus.focus
 	board.Children(func() {
 		DrawHeader(c, t, Header{
 			Title: b.Title, Count: b.Count, Tools: b.Tools, Query: b.Query, Hint: b.Hint,
 			Filters: b.Filters, Filter: b.Filter, OnRefresh: b.OnRefresh, OnCreate: b.OnCreate,
-			FocusQuery: slash,
+			FocusQuery: focus.query,
 		})
+		if b.LiveUnavailable {
+			ui.Text(c, "Live updates unavailable").FontSize(12).TextColor(t.TextMuted)
+		}
 		switch {
 		case b.Err != "" && b.Rows == 0 && !b.Loading:
 			ui.Text(c, b.Err).TextColor(t.Danger)
@@ -173,10 +217,7 @@ func DrawBoard(c *ui.Context, t *ui.Theme, b Board) Selection {
 			}
 		}
 	})
-	if search && b.Query != nil {
-		*slash = true
-		c.After(0)
-	}
+	focus.afterTable(c, search)
 	index := selectedRow(b)
 	return Selection{Index: index, Valid: index >= 0, Changed: changed, Submitted: submitted}
 }
@@ -249,10 +290,7 @@ func DrawHeader(c *ui.Context, t *ui.Theme, h Header) {
 				hint = "Search"
 			}
 			field := ui.SearchField(c, h.Query).Grow(1).Shrink(1).MinWidth(searchMin).Label(hint)
-			if h.FocusQuery != nil && *h.FocusQuery {
-				*h.FocusQuery = false
-				field.Focus()
-			}
+			focusSearchField(h.FocusQuery, field)
 		} else {
 			ui.Box(c).Grow(1)
 		}

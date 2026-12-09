@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct PodLogsView: View {
+    private enum StreamState {
+        case connecting
+        case connected(waitingForOutput: Bool)
+        case ended(message: String?)
+    }
+
     let host: String
     let context: ClusterContext
     let pod: Workload
@@ -8,11 +14,11 @@ struct PodLogsView: View {
     @State private var selectedContainer: String
     @State private var lines: [LogLine] = []
     @State private var nextLineID = 0
-    @State private var errorText: String?
-    @State private var connecting = false
+    @State private var streamState: StreamState = .connecting
     @State private var streamID = UUID()
     @State private var atBottom = true
     @State private var userScrolling = false
+    @State private var followsTail = true
 
     private static let bottomID = "logs.bottom"
 
@@ -27,59 +33,45 @@ struct PodLogsView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if let errorText {
-                        ErrorMessageView(title: "Log stream ended", message: errorText)
-                            .padding()
+                    ForEach(lines) { line in
+                        Text(line.text)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if connecting && lines.isEmpty {
-                        ProgressView("Connecting to \(selectedContainer)…")
-                            .frame(maxWidth: .infinity, minHeight: 160)
-                    } else if lines.isEmpty && errorText == nil {
-                        ContentUnavailableView(
-                            "No Log Lines",
-                            systemImage: "doc.plaintext",
-                            description: Text("The container has not produced output yet.")
-                        )
-                        .frame(minHeight: 240)
-                    } else {
-                        ForEach(lines) { line in
-                            Text(line.text)
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(line.id)
-                        }
-                    }
-                    // iOS 17 fallback: lazy stacks only materialize rows near the viewport,
-                    // so this sentinel's visibility approximates "the reader is at the tail".
-                    // iOS 18 measures the exact offset in LogTailTracking instead.
-                    Color.clear
-                        .frame(height: 1)
+                    tailAnchor
                         .id(Self.bottomID)
-                        .onAppear { if #unavailable(iOS 18.0) { atBottom = true } }
-                        .onDisappear { if #unavailable(iOS 18.0) { atBottom = false } }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
             }
             .background(Color(.systemBackground))
             .modifier(LogTailTracking(atBottom: $atBottom, userScrolling: $userScrolling))
+            .onChange(of: atBottom) { _, isAtTail in
+                if isAtTail || userScrolling { followsTail = isAtTail }
+            }
+            .onChange(of: userScrolling) {
+                // Keep the user's position after a drag or fling, even when more logs arrive.
+                followsTail = atBottom
+            }
             // Watch the newest id, not the count: the count stops changing once the buffer is full.
             .onChange(of: lines.last?.id) {
                 // Never move content while the finger owns the scroll view or its fling is
                 // still settling; the next line after it comes to rest at the tail catches up.
-                guard atBottom, !userScrolling else { return }
+                guard followsTail, !userScrolling else { return }
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
             }
             .overlay(alignment: .bottom) {
-                if !atBottom && !lines.isEmpty {
+                if !followsTail && !lines.isEmpty {
                     Button {
+                        followsTail = true
                         proxy.scrollTo(Self.bottomID, anchor: .bottom)
                     } label: {
                         Label("Jump to Latest", systemImage: "arrow.down")
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 4)
-                            .frame(minHeight: 36)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
@@ -88,8 +80,9 @@ struct PodLogsView: View {
                     .accessibilityIdentifier("workloads.pod.logs.jumpToLatest")
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: atBottom)
+            .animation(.easeOut(duration: 0.2), value: followsTail)
         }
+        .safeAreaInset(edge: .top, spacing: 0) { streamStatus }
         .navigationTitle("Logs")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -125,32 +118,99 @@ struct PodLogsView: View {
                 }
             }
         }
-        .task(id: streamID) { await stream() }
+        .task(id: streamID) { [id = streamID, container = selectedContainer] in
+            await stream(id: id, container: container)
+        }
         .onChange(of: selectedContainer) { reconnect(clear: true) }
         .accessibilityIdentifier("workloads.pod.logs")
     }
 
+    @ViewBuilder
+    private var tailAnchor: some View {
+        let anchor = Color.clear.frame(height: 1).padding(.bottom, 8)
+        if #available(iOS 18.0, *) {
+            anchor
+        } else {
+            anchor
+                .onGeometryChange(for: Bool.self) { geometry in
+                    guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                    return geometry.frame(in: .scrollView).maxY <= viewport.height + 1
+                } action: { isAtTail in
+                    atBottom = isAtTail
+                }
+                .onDisappear { atBottom = false }
+        }
+    }
+
+    @ViewBuilder
+    private var streamStatus: some View {
+        switch streamState {
+        case .connecting:
+            statusBar {
+                ProgressView(lines.isEmpty ? "Connecting…" : "Reconnecting…")
+            }
+        case .connected(waitingForOutput: true):
+            statusBar {
+                Text("Waiting for log output").foregroundStyle(.secondary)
+            }
+        case .connected(waitingForOutput: false):
+            EmptyView()
+        case .ended(let message):
+            statusBar {
+                ErrorMessageView(title: "Log stream ended", message: message ?? "The connection closed.")
+                if !selectedContainer.isEmpty {
+                    Button {
+                        reconnect(clear: false)
+                    } label: {
+                        Text("Reconnect")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+
+    private func statusBar<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4, content: content)
+            .font(.subheadline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.bar)
+    }
+
     @MainActor
-    private func stream() async {
-        guard !selectedContainer.isEmpty else {
-            errorText = "This pod has no regular containers."
+    private func stream(id: UUID, container: String) async {
+        guard !Task.isCancelled, id == streamID, container == selectedContainer else { return }
+        guard !container.isEmpty else {
+            streamState = .ended(message: "This pod has no regular containers.")
             return
         }
-        connecting = true
-        errorText = nil
-        defer { connecting = false }
+        streamState = .connecting
         do {
             try await DesktopAPI(host: host).streamLogs(
                 context: context.name,
                 namespace: pod.namespace,
                 pod: pod.name,
-                container: selectedContainer
+                container: container,
+                onConnected: {
+                    guard !Task.isCancelled, id == streamID, container == selectedContainer else { return }
+                    streamState = .connected(waitingForOutput: true)
+                }
             ) { line in
+                guard !Task.isCancelled, id == streamID, container == selectedContainer else { return }
+                if case .connected(waitingForOutput: true) = streamState {
+                    streamState = .connected(waitingForOutput: false)
+                }
                 append(line)
             }
+            guard !Task.isCancelled, id == streamID, container == selectedContainer else { return }
+            streamState = .ended(message: nil)
         } catch {
-            guard !Task.isCancelled else { return }
-            errorText = connectionMessage(error)
+            guard !Task.isCancelled, id == streamID, container == selectedContainer else { return }
+            streamState = .ended(message: connectionMessage(error))
         }
     }
 
@@ -166,8 +226,9 @@ struct PodLogsView: View {
     private func reconnect(clear: Bool) {
         if clear {
             lines.removeAll(keepingCapacity: true)
-            nextLineID = 0
+            followsTail = true
         }
+        streamState = .connecting
         streamID = UUID()
     }
 
@@ -181,6 +242,7 @@ struct PodLogsView: View {
 private struct LogTailTracking: ViewModifier {
     @Binding var atBottom: Bool
     @Binding var userScrolling: Bool
+    @GestureState private var legacyDragging = false
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
@@ -197,6 +259,16 @@ private struct LogTailTracking: ViewModifier {
                 }
         } else {
             content
+                .simultaneousGesture(
+                    DragGesture().updating($legacyDragging) { _, dragging, _ in
+                        dragging = true
+                    }
+                )
+                .onChange(of: legacyDragging) { _, dragging in
+                    // After release, tail geometry keeps following suspended until
+                    // the scroll view actually reaches the bottom.
+                    userScrolling = dragging
+                }
         }
     }
 }

@@ -136,7 +136,7 @@ func (a *App) askFleet(action string, apps []cluster.ArgoApp) {
 		return
 	}
 	a.mu.Lock()
-	a.confirm = &Confirm{
+	operation := Confirm{
 		Open:    true,
 		Kind:    "Application",
 		Name:    fmt.Sprintf("%d applications", len(targets)),
@@ -144,6 +144,19 @@ func (a *App) askFleet(action string, apps []cluster.ArgoApp) {
 		Prune:   prune,
 		Targets: targets,
 	}
+	if len(targets) == 1 {
+		operation.Name = "1 application"
+	}
+	if action == "refresh-all" {
+		a.startActionLocked(operation)
+		return
+	}
+	if a.contextSwitching != "" {
+		a.mu.Unlock()
+		a.setErr("wait for the context switch to finish")
+		return
+	}
+	a.confirm = &operation
 	a.mu.Unlock()
 	a.invalidate()
 }

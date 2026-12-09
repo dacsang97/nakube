@@ -51,6 +51,7 @@ struct DesktopAPI: Sendable {
         namespace: String,
         pod: String,
         container: String,
+        onConnected: @escaping @MainActor @Sendable () -> Void,
         onLine: @escaping @MainActor @Sendable (String) -> Void
     ) async throws {
         let query = contextQuery(context) + [URLQueryItem(name: "container", value: container)]
@@ -61,6 +62,8 @@ struct DesktopAPI: Sendable {
         request.timeoutInterval = 24 * 60 * 60
         let (bytes, response) = try await session.bytes(for: request)
         try validate(response)
+        try Task.checkCancellation()
+        await onConnected()
         for try await line in bytes.lines {
             try Task.checkCancellation()
             await onLine(line)

@@ -64,13 +64,14 @@ type App struct {
 	dragID  string
 	dragAcc float32
 
-	selected      string
-	appearance    Appearance
-	contexts      []string
-	contextLabels []string
-	contextInfos  []cluster.ContextInfo
-	current       string
-	errText       string
+	selected         string
+	appearance       Appearance
+	contexts         []string
+	contextLabels    []string
+	contextInfos     []cluster.ContextInfo
+	current          string
+	contextSwitching string
+	errText          string
 
 	pods            map[string]*corev1.Pod
 	nodes           map[string]*corev1.Node
@@ -82,6 +83,7 @@ type App struct {
 	samples         []overview.Sample
 	seen            map[string]bool
 	watchSettled    bool
+	watchStarted    time.Time
 	metricsSeen     bool
 
 	overviewRole   string
@@ -89,6 +91,13 @@ type App struct {
 	overviewRange  string
 
 	confirm *Confirm
+	// pendingKey/pendingAction track the one operation in flight, whether
+	// confirmed or direct. actionNotice acknowledges completion and expires
+	// like logNotice does.
+	pendingKey     string
+	pendingAction  string
+	actionNotice   string
+	actionNoticeAt time.Time
 	// closePrompt is the tab whose YAML editor asks Save / Discard /
 	// Cancel before it closes, "" when none does.
 	closePrompt string
@@ -137,7 +146,6 @@ type App struct {
 	podEnvGen       uint64
 	podEnvBusyGen   uint64
 	podEnvContext   string
-	podEnvSwitching bool
 	podEnvMutate    podEnvMutator
 
 	// The front tab's shell: its pod, the container it is attached to (""
@@ -334,9 +342,13 @@ type App struct {
 // ("group/version/resource@namespace") so a screen change can tell whether
 // to restart it; timer debounces refetches.
 type liveWatch struct {
-	key   string
-	stop  func()
-	timer *time.Timer
+	key      string
+	stop     func()
+	failed   bool
+	timer    *time.Timer
+	first    time.Time
+	last     time.Time
+	fetching bool
 }
 
 // New returns an app on session. The window opens before the shell import
@@ -475,6 +487,7 @@ func (a *App) startWatch(ctx context.Context) {
 	a.usageErr = nil
 	a.seen = map[string]bool{}
 	a.watchSettled = false
+	a.watchStarted = time.Now()
 	a.metricsSeen = false
 	a.forgetMetricsLocked()
 	a.forgetPodUsageLocked()
@@ -661,18 +674,25 @@ func (a *App) setErr(msg string) {
 }
 
 func (a *App) switchContext(name string) {
+	a.mu.Lock()
 	oldContext := a.session.Current()
-	if name == "" || name == oldContext {
+	if name == "" || name == oldContext || a.contextSwitching != "" {
+		a.mu.Unlock()
 		return
 	}
-	a.mu.Lock()
-	a.podEnvSwitching = true
+	if a.pendingKey != "" {
+		a.mu.Unlock()
+		a.setErr("wait for the current action to finish before switching contexts")
+		return
+	}
+	a.contextSwitching = name
+	a.confirm = nil
 	a.mu.Unlock()
 	a.invalidate()
 	go func() {
 		if err := a.contextUse(context.Background(), name); err != nil {
 			a.mu.Lock()
-			a.podEnvSwitching = false
+			a.contextSwitching = ""
 			a.errText = publicError(err)
 			a.mu.Unlock()
 			a.invalidate()
@@ -681,7 +701,6 @@ func (a *App) switchContext(name string) {
 		a.deactivateContextForwards(oldContext)
 		a.mu.Lock()
 		a.current = name
-		a.podEnvSwitching = false
 		a.resetPodEnvironmentStateLocked()
 		a.forwardEdit = ""
 		a.errText = ""
@@ -691,6 +710,9 @@ func (a *App) switchContext(name string) {
 		a.onContextOpened()
 		a.refreshMetrics(context.Background())
 		a.loadList(a.Selected())
+		a.mu.Lock()
+		a.contextSwitching = ""
+		a.mu.Unlock()
 		a.invalidate()
 	}()
 }
@@ -743,9 +765,21 @@ func (a *App) view(c *ui.Context) {
 	snap := overview.From(a.nodes, a.pods, a.events, a.usage, a.usageErr, time.Now())
 	samples := append([]overview.Sample(nil), a.samples...)
 	current := a.current
+	switching := a.contextSwitching
 	contexts := a.contexts
 	contextLabels := a.contextLabels
 	errText := a.errText
+	pending := a.pendingAction
+	notice := a.actionNotice
+	if notice != "" {
+		now := c.Now()
+		if a.actionNoticeAt.IsZero() {
+			a.actionNoticeAt = now
+			c.After(actionNoticeFor)
+		} else if now.Sub(a.actionNoticeAt) >= actionNoticeFor {
+			a.actionNotice, a.actionNoticeAt, notice = "", time.Time{}, ""
+		}
+	}
 	confirm := a.confirm
 	a.mu.Unlock()
 	a.detailPanel = nil
@@ -768,7 +802,7 @@ func (a *App) view(c *ui.Context) {
 	shell := ui.Row(c).Fill().AlignItems(ui.Stretch).Background(shellBackdrop(t)).Padding(shellGap).Gap(shellGap)
 	shell.Children(func() {
 		ui.Row(c).Shrink(0).FillHeight().Radius(shellRadius).Clip().Background(t.Surface).Border(1, t.Border).Children(func() {
-			a.drawActivityBar(c, t, current, contexts, contextLabels)
+			a.drawActivityBar(c, t, current, switching, contexts, contextLabels)
 			a.drawSide(c, t, current)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Radius(shellRadius).Clip().Background(kit.CardFace(t)).Border(1, t.Border).Label("Main content panel").Children(func() {
@@ -778,6 +812,12 @@ func (a *App) view(c *ui.Context) {
 			ui.Column(c).Grow(1).MinWidth(0).FillWidth().Padding(12, 16).Gap(12).Selectable().Children(func() {
 				if errText != "" {
 					ui.Text(c, errText).TextColor(t.Danger)
+				}
+				if pending != "" {
+					ui.Text(c, pending).TextColor(t.TextMuted)
+				}
+				if notice != "" {
+					ui.Text(c, notice).TextColor(t.Success)
 				}
 				a.router.View(c, func(r *ui.Route) {
 					if backKeys && r.Page().Shortcut(ui.Alt, ui.KeyLeft) {
@@ -834,7 +874,17 @@ func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, 
 		list := a.snapshotLocked(id)
 		if a.errText == "" {
 			if kind := watchKind(id); kind != "" && !a.kindReady(kind) && len(list.rows) == 0 {
-				list.loading = true
+				if a.kindStalled(kind) {
+					// Past the grace an endless skeleton would pass for
+					// loading: say the watch is stuck instead. The informer
+					// keeps retrying, so the list fills in by itself.
+					list.loading = false
+					if list.err == "" {
+						list.err = kind + " data is still not loaded — the cluster is slow to answer or access to it is denied. This page fills in automatically once the watch syncs."
+					}
+				} else {
+					list.loading = true
+				}
 			}
 		}
 		a.mu.Unlock()
@@ -847,8 +897,25 @@ func (a *App) drawPage(c *ui.Context, t *ui.Theme, r *ui.Route, current string, 
 	a.drawNamespacePalette(c, t)
 }
 
+// actionNoticeFor is how long a completed operation's confirmation shows.
+const actionNoticeFor = 4 * time.Second
+
+func (a *App) setActionNotice(msg string) {
+	a.mu.Lock()
+	a.actionNotice = msg
+	a.actionNoticeAt = time.Time{}
+	a.mu.Unlock()
+	a.invalidate()
+}
+
+// watchGrace is how long a screen shows a loading skeleton for a kind
+// whose informer has not synced. Past it, the screen says so instead of
+// waiting silently — a slow or denied watch must not look like an empty
+// cluster, and an endless skeleton must not pass for loading either.
+const watchGrace = 12 * time.Second
+
 func (a *App) kindReady(kind string) bool {
-	if a.watchSettled || a.seen[kind] || a.session.KindSynced(kind) {
+	if a.seen[kind] || a.session.KindSynced(kind) {
 		return true
 	}
 	switch kind {
@@ -863,6 +930,13 @@ func (a *App) kindReady(kind string) bool {
 	default:
 		return false
 	}
+}
+
+// kindStalled reports whether the watch has outlasted its grace without
+// the kind's first list completing. The informer keeps retrying, so the
+// screen fills in by itself when the sync finally lands.
+func (a *App) kindStalled(kind string) bool {
+	return !a.watchStarted.IsZero() && time.Since(a.watchStarted) >= watchGrace && !a.kindReady(kind)
 }
 
 func (a *App) settleWatch(ctx context.Context) {
@@ -926,15 +1000,43 @@ func screenID(path string) string {
 	return path
 }
 
+// confirmVerb is the action as the dialog's title and button name it:
+// direct and specific, never a generic "Confirm".
+func confirmVerb(action string) string {
+	switch action {
+	case "sync-drift":
+		return "Sync drift"
+	case "refresh-all":
+		return "Refresh all"
+	case "hard-refresh":
+		return "Hard refresh"
+	case "":
+		return "Confirm"
+	}
+	return strings.ToUpper(action[:1]) + action[1:]
+}
+
 func (a *App) confirmDialog(c *ui.Context, t *ui.Theme, confirm *Confirm) {
 	if confirm == nil || !confirm.Open {
 		return
 	}
+	verb := confirmVerb(confirm.Action)
 	open := true
 	ui.Modal(c, &open, func() {
 		ui.Column(c).Padding(16).Gap(8).Children(func() {
-			ui.Text(c, confirm.Action+" "+confirm.Kind).FontSize(18).Bold()
-			ui.Text(c, confirm.Namespace+"/"+confirm.Name)
+			ui.Text(c, verb+" "+strings.ToLower(confirm.Kind)).FontSize(18).Bold()
+			object := confirm.Name
+			if confirm.Namespace != "" {
+				object = confirm.Namespace + "/" + confirm.Name
+			}
+			ui.Text(c, object)
+			if confirm.Action == "drain" {
+				ui.Text(c, "Cordons the node and evicts its pods onto other nodes.").TextColor(t.TextMuted)
+				// Discarding emptyDir data destroys it with the pod, so it
+				// is never the default: the user chooses it here, in the
+				// dialog that carries out the drain.
+				ui.Checkbox(c, &confirm.Drain.DeleteEmptyDirData, "Delete data in emptyDir volumes")
+			}
 			if extra := confirmExtra(confirm); extra != "" {
 				ui.Text(c, extra).TextColor(t.TextMuted)
 			}
@@ -943,7 +1045,7 @@ func (a *App) confirmDialog(c *ui.Context, t *ui.Theme, confirm *Confirm) {
 				if ui.Button(c, "Cancel").Clicked() {
 					open = false
 				}
-				if ui.Button(c, "Confirm").Clicked() {
+				if ui.Button(c, verb).Clicked() {
 					a.applyConfirm()
 					open = false
 				}
