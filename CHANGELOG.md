@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/dacsang97/nakube/compare/desktop-v0.1.1...desktop-v0.1.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **ui:** truthful feedback, layout stability, and accessibility polish ([#30](https://github.com/dacsang97/nakube/issues/30)) ([d6e3ab4](https://github.com/dacsang97/nakube/commit/d6e3ab4cab675e25cdbbe3e70bbcac185b74b8b3))
+
 ## [0.1.1](https://github.com/dacsang97/nakube/compare/desktop-v0.1.0...desktop-v0.1.1) (2026-12-08)
 
 
